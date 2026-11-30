@@ -35,7 +35,12 @@ def load_data() -> dict[str, Any]:
         data["next_lot_id"] = max_lid + 1
     if new_file:
         add_catalog(data)
+        save_data(data)
     return data
+
+
+def next_id(items: list[dict[str, Any]]) -> int:
+    return max((int(item.get("id", 0)) for item in items), default=0) + 1
 
 
 def save_data(data: dict[str, Any]) -> None:
@@ -72,8 +77,17 @@ def ensure_user(data: dict[str, Any], user_id: int) -> dict[str, Any]:
     else:
         user = data["users"][uid]
         user.setdefault("user_id", user_id)
+        fallback_name = f"Участник #{user_id}"
         if "name" not in user:
-            user["name"] = get_vk_user_name(user_id)
+            fetched = get_vk_user_name(user_id)
+            user["name"] = fetched
+            user["vk_name"] = fetched
+        elif not user.get("identified") and user["name"] == fallback_name:
+            fetched = get_vk_user_name(user_id)
+            if fetched != fallback_name:
+                user["name"] = fetched
+                user["vk_name"] = fetched
+                save_data(data)
         user.setdefault("vk_name", user["name"])
         user.setdefault("identified", False)
         user.setdefault("balance", 0)
@@ -123,7 +137,13 @@ def change_coins(
 
     user["balance"] = new_balance
     if record_completed and reason:
-        user["completed"].append({"activity": reason, "coins": delta, "status": "выполнено"})
+        status = "начислено организатором" if delta >= 0 else "списано организатором"
+        user["completed"].append({
+            "activity": reason,
+            "coins": delta,
+            "status": status,
+            "event": data.get("event_number", 1),
+        })
     save_data(data)
     return True, user["balance"]
 

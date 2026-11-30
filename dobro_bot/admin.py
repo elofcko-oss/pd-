@@ -132,7 +132,10 @@ def handle_admin_command(
             )
         return True
 
-    if cmd == "/results" and len(parts) == 2:
+    if cmd == "/results":
+        if len(parts) != 2 or not parts[1].isdigit():
+            send_message(peer_id, "Формат: /results <vk_id>")
+            return True
         target = data["users"].get(parts[1])
         if target:
             target = ensure_user(data, int(parts[1]))
@@ -153,10 +156,16 @@ def handle_admin_command(
             except ValueError:
                 send_message(peer_id, "Формат: /top [количество]")
                 return True
+        elif len(parts) > 2:
+            send_message(peer_id, "Формат: /top [количество]")
+            return True
         send_message(peer_id, format_leaderboard(data, limit=limit))
         return True
 
-    if cmd == "/broadcast" and len(parts) >= 2:
+    if cmd == "/broadcast":
+        if len(parts) < 2:
+            send_message(peer_id, "Формат: /broadcast <текст объявления>")
+            return True
         body = text.split(None, 1)[1].strip()
         if not body:
             send_message(peer_id, "Формат: /broadcast <текст объявления>")
@@ -170,7 +179,10 @@ def handle_admin_command(
         send_message(peer_id, f"Объявление отправлено участникам: {sent}.")
         return True
 
-    if cmd == "/proof" and len(parts) == 2:
+    if cmd == "/proof":
+        if len(parts) != 2:
+            send_message(peer_id, "Формат: /proof <id_заявки>")
+            return True
         sub = next((s for s in data["submissions"] if str(s["id"]) == parts[1]), None)
         if sub:
             refs = sub.get("attachments", [])
@@ -224,12 +236,14 @@ def handle_admin_command(
             "/results <vk_id> — баланс и результаты участника\n"
             "/coins <+баллы|-баллы> <vk_id> <причина> — начислить/списать коины\n"
             "/broadcast <текст> — рассылка объявления участникам\n"
-            "/reset_coins — обнулить балансы после мероприятия",
+            "/reset_coins confirm — обнулить балансы после мероприятия",
         )
         return True
 
-    if cmd == "/add_act" and len(parts) >= 3:
+    if cmd == "/add_act":
         try:
+            if len(parts) < 3:
+                raise ValueError()
             cost = int(parts[1])
             tail = text.split(None, 2)[2].strip()
             name, instructions, limit, has_instr, _ = _parse_act_tail(tail)
@@ -251,8 +265,10 @@ def handle_admin_command(
             )
         return True
 
-    if cmd == "/edit_act" and len(parts) >= 4:
+    if cmd == "/edit_act":
         try:
+            if len(parts) < 4:
+                raise ValueError()
             idx = int(parts[1]) - 1
             cost = int(parts[2])
             if idx < 0 or idx >= len(data["activities"]) or cost < 0:
@@ -285,8 +301,10 @@ def handle_admin_command(
             )
         return True
 
-    if cmd == "/del_act" and len(parts) == 2:
+    if cmd == "/del_act":
         try:
+            if len(parts) != 2:
+                raise ValueError()
             idx = int(parts[1]) - 1
             if idx < 0 or idx >= len(data["activities"]):
                 raise ValueError()
@@ -297,8 +315,10 @@ def handle_admin_command(
             send_message(peer_id, "Формат: /del_act <номер_из_списка>")
         return True
 
-    if cmd == "/add_souvenir" and len(parts) >= 3:
+    if cmd == "/add_souvenir":
         try:
+            if len(parts) < 3:
+                raise ValueError()
             cost = int(parts[1])
             title = " ".join(parts[2:]).strip()
             if cost < 0 or not title:
@@ -310,8 +330,10 @@ def handle_admin_command(
             send_message(peer_id, "Формат: /add_souvenir 150 Футболка")
         return True
 
-    if cmd == "/edit_souvenir" and len(parts) >= 4:
+    if cmd == "/edit_souvenir":
         try:
+            if len(parts) < 4:
+                raise ValueError()
             idx = int(parts[1]) - 1
             cost = int(parts[2])
             title = " ".join(parts[3:]).strip()
@@ -325,8 +347,10 @@ def handle_admin_command(
             send_message(peer_id, "Формат: /edit_souvenir <номер> <баллы> <название>")
         return True
 
-    if cmd == "/del_souvenir" and len(parts) == 2:
+    if cmd == "/del_souvenir":
         try:
+            if len(parts) != 2:
+                raise ValueError()
             idx = int(parts[1]) - 1
             if idx < 0 or idx >= len(data["souvenirs"]):
                 raise ValueError()
@@ -354,8 +378,10 @@ def handle_admin_command(
         start_builtin_wizard(data, peer_id, from_id, "photocross")
         return True
 
-    if cmd == "/toggle_builtin" and len(parts) == 2:
+    if cmd == "/toggle_builtin":
         try:
+            if len(parts) != 2:
+                raise ValueError()
             bid = int(parts[1])
         except ValueError:
             send_message(peer_id, "Формат: /toggle_builtin <id>")
@@ -370,8 +396,10 @@ def handle_admin_command(
         send_message(peer_id, f"Активность #{bid} «{item['title']}» {state_word}.")
         return True
 
-    if cmd == "/del_builtin" and len(parts) == 2:
+    if cmd == "/del_builtin":
         try:
+            if len(parts) != 2:
+                raise ValueError()
             bid = int(parts[1])
         except ValueError:
             send_message(peer_id, "Формат: /del_builtin <id>")
@@ -387,8 +415,10 @@ def handle_admin_command(
         send_message(peer_id, f"Удалена встроенная активность #{bid} [{label}] «{removed['title']}».")
         return True
 
-    if cmd == "/builtin_results" and len(parts) == 2:
+    if cmd == "/builtin_results":
         try:
+            if len(parts) != 2:
+                raise ValueError()
             bid = int(parts[1])
         except ValueError:
             send_message(peer_id, "Формат: /builtin_results <id>")
@@ -445,18 +475,22 @@ def handle_admin_command(
         cancel_auction(data, peer_id)
         return True
 
-    if cmd == "/coins" and len(parts) >= 3:
+    if cmd == "/coins":
         try:
+            if len(parts) < 3:
+                raise ValueError()
             delta = int(parts[1])
             target_id = int(parts[2])
+            if delta == 0 or target_id <= 0:
+                raise ValueError()
             reason = " ".join(parts[3:]).strip() or "Корректировка организатором"
             ok, new_bal = change_coins(
                 data,
                 target_id,
                 delta,
                 reason=reason,
-                record_completed=(delta > 0),
-                allow_negative=True,
+                record_completed=True,
+                allow_negative=False,
             )
             if ok:
                 send_message(peer_id, f"Баланс участника {target_id}: {new_bal} коинов.")
@@ -464,8 +498,13 @@ def handle_admin_command(
                     target_id,
                     f"Изменение баланса ({delta:+d} ДОБРО.Коинов). Причина: {reason}. Текущий баланс: {new_bal}.",
                 )
+            else:
+                send_message(
+                    peer_id,
+                    f"Недостаточно коинов у участника {target_id}: текущий баланс {new_bal}, нельзя списать {-delta}.",
+                )
         except ValueError:
-            send_message(peer_id, "Формат: /coins +50 123456789 Причина")
+            send_message(peer_id, "Формат: /coins <+баллы|-баллы> <vk_id> [Причина] (ненулевое изменение, положительный VK ID)")
         return True
 
     if cmd == "/submissions":
@@ -484,8 +523,10 @@ def handle_admin_command(
             send_message(peer_id, "\n".join(lines))
         return True
 
-    if cmd == "/review" and len(parts) >= 3:
+    if cmd == "/review":
         try:
+            if len(parts) < 3:
+                raise ValueError()
             sub_id = int(parts[1])
             verdict = parts[2].lower()
             if verdict not in ("принято", "не_принято"):
@@ -546,7 +587,9 @@ def handle_admin_command(
             lines = [header]
             for q in items:
                 status = q.get("status", "открыт")
-                line = f"#{q['id']} [{status}] | {user_admin_ref(q['user_id'], q['user_name'])}: {q['text']}"
+                att_count = len(q.get("attachments", []))
+                att_str = f" | вложений: {att_count}" if att_count else ""
+                line = f"#{q['id']} [{status}] | {user_admin_ref(q['user_id'], q['user_name'])}{att_str}: {q['text']}"
                 if q.get("answer"):
                     line += f"\n   Ответ: {q['answer']}"
                 lines.append(line)
@@ -554,8 +597,10 @@ def handle_admin_command(
             send_message(peer_id, "\n".join(lines))
         return True
 
-    if cmd == "/answer" and len(parts) >= 3:
+    if cmd == "/answer":
         try:
+            if len(parts) < 3:
+                raise ValueError()
             q_id = int(parts[1])
             answer_text = text.split(None, 2)[2].strip()
             if not answer_text:
@@ -582,6 +627,21 @@ def handle_admin_command(
         return True
 
     if cmd == "/reset_coins":
+        if len(parts) != 2 or parts[1].lower() != "confirm":
+            users_count = len(data["users"])
+            next_event = data.get("event_number", 1) + 1
+            auction_note = "\nАктивный аукцион будет закрыт без списания." if data.get("auction") else ""
+            send_message(
+                peer_id,
+                f"Внимание! Команда обнулит балансы всех участников ({users_count} чел.), "
+                f"закроет неразобранные заявки и откроет мероприятие #{next_event}.{auction_note}\n"
+                "Для подтверждения нажмите кнопку ниже или введите: /reset_coins confirm",
+                keyboard=make_keyboard([
+                    [("Подтвердить обнуление", "negative", {"admin_cmd": "/reset_coins confirm"})],
+                    ["Отмена"],
+                ]),
+            )
+            return True
         cancel_auction(data, None, reason="мероприятие завершено")
         data["event_number"] = data.get("event_number", 1) + 1
         for u in data["users"].values():
@@ -591,7 +651,8 @@ def handle_admin_command(
             if sub["status"] == "на проверке":
                 sub["status"] = "мероприятие завершено"
         save_data(data)
-        send_message(peer_id, "Балансы всех участников обнулены.")
+        send_message(peer_id, f"Балансы всех участников обнулены. Открыто мероприятие #{data['event_number']}.")
         return True
 
-    return False
+    send_message(peer_id, f"Неизвестная команда организатора «{cmd}». Список команд: /help")
+    return True

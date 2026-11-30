@@ -34,7 +34,11 @@ def handle_eco(data, user, msg):
     text = msg.get("text", "").strip()
     peer = msg["peer_id"]
     event = data.get("event_number", 1)
-    module = next((m for m in MODULES if m.title.casefold() == text.casefold()), None)
+    module = (
+        next((m for m in MODULES if m.title.casefold() == text.casefold()), None)
+        if user.get("state") in (None, "eco_module")
+        else None
+    )
     if module:
         result = next((r for r in user["completed"] if r.get("module") == module.key and r.get("event") == event), None)
         if result:
@@ -70,8 +74,11 @@ def handle_eco(data, user, msg):
         payload = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
         payload = None
-    if not isinstance(payload, dict) or ("eco" in payload and
-            (payload["eco"] != draft["attempt"] or payload.get("step") != draft["step"])):
+    if (
+        not isinstance(payload, dict)
+        or any(k in payload for k in ("bquiz", "bpoll", "builtin_start", "auction_bid", "auction_custom"))
+        or ("eco" in payload and (payload["eco"] != draft["attempt"] or payload.get("step") != draft["step"]))
+    ):
         prompt(peer, module, draft, "Эта кнопка относится к другому вопросу. Вот текущий вопрос.")
         return True
     choices = [str(i) for i in range(1, len(q.choices) + 1)]

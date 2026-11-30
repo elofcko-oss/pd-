@@ -4,8 +4,8 @@ from uuid import uuid4
 
 from .content import MODULES
 from .eco import pause_eco
-from .forum import proof_attachments
-from .storage import save_data, set_user_state, user_admin_ref
+from .forum import extract_proof_notes, proof_attachments
+from .storage import next_id, save_data, set_user_state, user_admin_ref
 from .vk import MAIN_KEYBOARD, make_keyboard, notify_admins, parse_payload, send_message
 
 KIND_LABELS = {
@@ -481,7 +481,10 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
     event = data.get("event_number", 1)
 
     if state == "builtin_quiz":
-        if "bquiz" in payload and (payload["bquiz"] != draft["attempt"] or payload.get("step") != draft["step"]):
+        if (
+            any(k in payload for k in ("bpoll", "eco"))
+            or ("bquiz" in payload and (payload["bquiz"] != draft["attempt"] or payload.get("step") != draft["step"]))
+        ):
             _send_quiz_question(peer_id, item, draft, "Эта кнопка относится к другому вопросу. Вот текущий:")
             return True
         q = item["questions"][draft["step"]]
@@ -542,7 +545,10 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
     if state == "builtin_poll":
         q = item["questions"][draft["step"]]
         if q.get("choices"):
-            if "bpoll" in payload and (payload["bpoll"] != draft["attempt"] or payload.get("step") != draft["step"]):
+            if (
+                any(k in payload for k in ("bquiz", "eco"))
+                or ("bpoll" in payload and (payload["bpoll"] != draft["attempt"] or payload.get("step") != draft["step"]))
+            ):
                 _send_poll_question(peer_id, item, draft, "Эта кнопка относится к другому вопросу. Вот текущий:")
                 return True
             choices = [str(i) for i in range(1, len(q["choices"]) + 1)]
@@ -587,12 +593,14 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
         return True
 
     if state == "builtin_photocross":
-        refs = proof_attachments(attachments)
+        refs = proof_attachments(attachments, msg.get("fwd_messages"), msg.get("reply_message"))
         if not refs:
             _send_photocross_task(peer_id, item, draft, "Для фотокросса нужно прикрепить хотя бы одно фото, видео или документ.")
             return True
+        extra_notes = extract_proof_notes(attachments, msg.get("fwd_messages"), msg.get("reply_message"))
+        caption_text = " ".join([p for p in [text, *extra_notes] if p])
         task_text = item["tasks"][draft["step"]]
-        draft["collected"].append({"task": task_text, "comment": text, "attachments": refs})
+        draft["collected"].append({"task": task_text, "comment": caption_text, "attachments": refs})
         draft["step"] += 1
         if draft["step"] < len(item["tasks"]):
             save_data(data)
@@ -607,7 +615,7 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
             comment_lines.append(f"{idx}. {entry['task']}{caption} (файлов: {len(entry['attachments'])})")
 
         submission = {
-            "id": len(data["submissions"]) + 1,
+            "id": next_id(data["submissions"]),
             "user_id": from_id,
             "user_name": user["name"],
             "activity": f"Фотокросс: {item['title']}",

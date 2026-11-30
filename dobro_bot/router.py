@@ -1,3 +1,4 @@
+import re
 from typing import Any, Callable
 
 from .admin import handle_admin_command
@@ -10,10 +11,15 @@ from .builtins import (
     handle_builtin,
 )
 from .eco import MODULES, handle_eco, pause_eco
-from .forum import activity_limit_label, can_submit_activity, proof_attachments
+from .forum import (
+    activity_limit_label,
+    can_submit_activity,
+    extract_proof_notes,
+    proof_attachments,
+)
 from .storage import (
     ensure_user,
-    record_activity_result,
+    next_id,
     result_history,
     save_data,
     set_user_identity,
@@ -44,6 +50,7 @@ ABOUT_TEXT = (
     "• Мой профиль — ваши ФИО / ник для организаторов."
 )
 
+_MENTION_RE = re.compile(r"^\[club\d+\|[^\]]+\]\s*[,:\-]?\s*", re.IGNORECASE)
 
 ModuleHandler = Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], bool]
 MODULE_HANDLERS: list[ModuleHandler] = []
@@ -53,42 +60,47 @@ def register_module(handler: ModuleHandler) -> None:
     MODULE_HANDLERS.append(handler)
 
 
-def example_quiz_module(data: dict[str, Any], user: dict[str, Any], msg: dict[str, Any]) -> bool:
-    peer_id = msg["peer_id"]
-    from_id = msg["from_id"]
-    text = msg.get("text", "").strip()
-
-    event = data.get("event_number", 1)
-    if text == "Мини-викторина":
-        pause_eco(user)
-        if any(r["activity"] == text and r.get("event", 1) == event for r in user["completed"]):
-            send_message(peer_id, "Мини-викторина уже пройдена на этом мероприятии.")
-            return True
-        set_user_state(data, from_id, "example_quiz_q1", draft={})
-        send_message(
-            peer_id,
-            "Вопрос: в каком формате проходит обмен на сувениры в программе ДОБРО.Коины?\n"
-            "1. Аукцион\n2. Розыгрыш билетов\n\nОтветьте цифрой 1 или 2.",
-        )
-        return True
-
-    if user.get("state") == "example_quiz_q1":
-        set_user_state(data, from_id, None, draft={})
-        if text == "1":
-            reward = 20
-            record_activity_result(data, from_id, "Мини-викторина", coins=reward, event=event)
-            send_message(peer_id, f"Верно! Начислено {reward} ДОБРО.Коинов.")
-        else:
-            send_message(peer_id, "Неверно, попробуйте в следующий раз!")
-        return True
-
-    return False
-
-
+register_module(handle_auction)
 register_module(handle_eco)
 register_module(handle_builtin)
-register_module(handle_auction)
-register_module(example_quiz_module)
+
+
+def _strip_mention(raw_text: str) -> tuple[str, bool]:
+    stripped = raw_text.strip()
+    match = _MENTION_RE.match(stripped)
+    if match:
+        return stripped[match.end() :].strip(), True
+    return stripped, False
+
+
+def _activities_text(data: dict[str, Any]) -> str:
+    lines = ["Интерактивные модули Ростика:"]
+    for module in MODULES:
+        lines.append(f"• {module.title} — до {module.maximum} коинов (1 раз за мероприятие)")
+
+    builtins = enabled_builtins(data)
+    if builtins:
+        lines.append("\nВстроенные активности организатора:")
+        for item in builtins:
+            label = KIND_LABELS.get(item["kind"], item["kind"])
+            reward_str = (
+                f"до {builtin_max_coins(item)} коинов"
+                if item["kind"] == "quiz"
+                else f"{item['reward']} коинов"
+            )
+            lines.append(f"• [{label}] {item['title']} — {reward_str} ({builtin_limit_label(item)})")
+
+    if data["activities"]:
+        lines.append("\nЗадания организатора (раздел «Прислать результат»):")
+        for i, act in enumerate(data["activities"], 1):
+            lines.append(f"{i}. {act['name']} — {act['cost']} коинов ({activity_limit_label(act)})")
+
+    if data["souvenirs"]:
+        lines.append("\nБанк сувениров для аукциона:")
+        for i, item in enumerate(data["souvenirs"], 1):
+            lines.append(f"{i}. {item['title']} — от {item['cost']} коинов")
+
+    return "\n".join(lines)
 
 
 def _activities_keyboard(data: dict[str, Any]) -> dict[str, Any]:
@@ -120,6 +132,62 @@ def _prompt_identification(data: dict[str, Any], user: dict[str, Any], peer_id: 
     send_message(peer_id, body, keyboard=kb)
 
 
+def _handle_group_chat(data: dict[str, Any], msg: dict[str, Any]) -> bool:
+    """В групповых беседах бот не спамит и не ломает личные состояния участников."""
+    peer_id = msg["peer_id"]
+    from_id = msg["from_id"]
+    text, mentioned = _strip_mention(msg.get("text", ""))
+    payload = parse_payload(msg.get("payload"))
+    low = text.casefold()
+
+    if text.startswith("/"):
+        if handle_admin_command(data, peer_id, from_id, text, msg=msg):
+            return True
+
+    if payload.get("auction_bid") is not None or payload.get("auction_refresh"):
+        user = ensure_user(data, from_id)
+        return handle_auction(data, user, {**msg, "text": text})
+
+    if low in ("начало", "начать", "/start", "помощь"):
+        if mentioned or low in ("/start", "начало"):
+            send_message(
+                peer_id,
+                ABOUT_TEXT + "\n\nДля сдачи заданий, прохождения тестов и вопросов напишите мне в личные сообщения сообщества.",
+                keyboard=None,
+            )
+            return True
+        return False
+
+    if low in ("мой баланс", "мой баланс добро.коинов"):
+        user = ensure_user(data, from_id)
+        send_message(peer_id, f"{user['name']}, ваш баланс: {user['balance']} ДОБРО.Коинов.", keyboard=None)
+        return True
+
+    if low in ("активности", "список активностей"):
+        send_message(
+            peer_id,
+            _activities_text(data) + "\n\nЧтобы пройти тест/викторину или прислать результат, напишите мне в ЛС сообщества.",
+            keyboard=None,
+        )
+        return True
+
+    if low in ("сувениры / аукцион", "обновить аукцион"):
+        user = ensure_user(data, from_id)
+        show_souvenirs_and_auction(data, user, peer_id)
+        return True
+
+    if mentioned:
+        send_message(
+            peer_id,
+            "Чтобы сдавать задания, проходить викторины, задавать вопросы и настроить профиль, напишите мне в личные сообщения сообщества.\n"
+            "В беседе доступны: «Активности», «Мой баланс», «Сувениры / Аукцион».",
+            keyboard=None,
+        )
+        return True
+
+    return False
+
+
 def handle_message(data: dict, msg: dict) -> None:
     """Сохраняем результат и ID сообщения одной записью до отправки ответов."""
     uid = msg["from_id"]
@@ -128,16 +196,21 @@ def handle_message(data: dict, msg: dict) -> None:
     user = data["users"].get(str(uid), {})
     if mid and mid <= user.get("last_messages", {}).get(peer, 0):
         return
-    messages = []
+    messages: list[dict[str, Any]] = []
     token = pending_messages.set(messages)
+    handled = True
     try:
-        route_message(data, msg)
-        if mid:
+        if msg["peer_id"] != uid:
+            handled = _handle_group_chat(data, msg)
+        else:
+            route_message(data, msg)
+        if handled and mid and str(uid) in data["users"]:
             data["users"][str(uid)].setdefault("last_messages", {})[peer] = mid
     finally:
         pending_messages.reset(token)
-    save_data(data)
-    deliver(messages)
+    if handled or messages:
+        save_data(data)
+        deliver(messages)
 
 
 def route_message(data: dict, msg: dict) -> None:
@@ -145,6 +218,8 @@ def route_message(data: dict, msg: dict) -> None:
     from_id = msg["from_id"]
     text = msg.get("text", "").strip()
     attachments = msg.get("attachments", [])
+    fwd_messages = msg.get("fwd_messages")
+    reply_message = msg.get("reply_message")
     payload = parse_payload(msg.get("payload"))
 
     if text.casefold() in ("начало", "начать", "/start", "привет"):
@@ -225,21 +300,24 @@ def route_message(data: dict, msg: dict) -> None:
             return
         draft = {"activity": name, "cost": activity["cost"]}
         set_user_state(data, from_id, "waiting_submission_proof", draft=draft)
-        hint = activity.get("instructions", "Отправь текст или прикрепи фото, видео либо документ.")
+        hint = activity.get("instructions", "Отправь текст или прикрепи фото, видео, документ либо репост.")
         send_message(peer_id, f"«{name}» — {activity['cost']} коинов. {hint}")
         return
 
     if user["state"] == "waiting_submission_proof":
-        refs = proof_attachments(attachments)
-        if not refs and not text:
-            send_message(peer_id, "Пришли текст, фото, видео или документ для проверки.")
+        refs = proof_attachments(attachments, fwd_messages, reply_message)
+        extra_notes = extract_proof_notes(attachments, fwd_messages, reply_message)
+        comment_parts = [p for p in [text, *extra_notes] if p]
+        comment = "\n".join(comment_parts)
+        if not refs and not comment:
+            send_message(peer_id, "Пришли текст, ссылку, фото, видео, документ или репост для проверки.")
             return
         submission = {
-            "id": len(data["submissions"]) + 1,
+            "id": next_id(data["submissions"]),
             "user_id": from_id,
             "user_name": user["name"],
             "activity": user["draft"].get("activity", "Активность"),
-            "comment": text,
+            "comment": comment,
             "attachments_count": len(refs),
             "attachments": refs,
             "event": data.get("event_number", 1),
@@ -261,11 +339,18 @@ def route_message(data: dict, msg: dict) -> None:
         return
 
     if user["state"] == "waiting_question":
+        refs = proof_attachments(attachments, fwd_messages, reply_message)
+        extra_notes = extract_proof_notes(attachments, fwd_messages, reply_message)
+        q_text = "\n".join([p for p in [text, *extra_notes] if p])
+        if not q_text and not refs:
+            send_message(peer_id, "Напишите текст вопроса (можно прикрепить скриншот) или нажмите «Отмена».")
+            return
         question_item = {
-            "id": len(data["questions"]) + 1,
+            "id": next_id(data["questions"]),
             "user_id": from_id,
             "user_name": user["name"],
-            "text": text,
+            "text": q_text or "(вопрос с вложением без текста)",
+            "attachments": refs,
             "status": "открыт",
             "answer": "",
             "event": data.get("event_number", 1),
@@ -275,7 +360,8 @@ def route_message(data: dict, msg: dict) -> None:
         send_message(peer_id, f"Ваш вопрос #{question_item['id']} отправлен организаторам.")
         notify_admins(
             f"Новый вопрос #{question_item['id']} от {user_admin_ref(from_id, user['name'])}:\n"
-            f"{text}\n\nОтветить: /answer {question_item['id']} <текст ответа>",
+            f"{question_item['text']}\n\nОтветить: /answer {question_item['id']} <текст ответа>",
+            attachments=refs or None,
         )
         return
 
@@ -283,33 +369,7 @@ def route_message(data: dict, msg: dict) -> None:
         send_message(peer_id, f"{user['name']}, ваш баланс: {user['balance']} ДОБРО.Коинов.")
 
     elif text in ("Активности", "Список активностей"):
-        lines = ["Интерактивные модули Ростика:"]
-        for module in MODULES:
-            lines.append(f"• {module.title} — до {module.maximum} коинов (1 раз за мероприятие)")
-
-        builtins = enabled_builtins(data)
-        if builtins:
-            lines.append("\nВстроенные активности организатора:")
-            for item in builtins:
-                label = KIND_LABELS.get(item["kind"], item["kind"])
-                reward_str = (
-                    f"до {builtin_max_coins(item)} коинов"
-                    if item["kind"] == "quiz"
-                    else f"{item['reward']} коинов"
-                )
-                lines.append(f"• [{label}] {item['title']} — {reward_str} ({builtin_limit_label(item)})")
-
-        if data["activities"]:
-            lines.append("\nЗадания организатора (раздел «Прислать результат»):")
-            for i, act in enumerate(data["activities"], 1):
-                lines.append(f"{i}. {act['name']} — {act['cost']} коинов ({activity_limit_label(act)})")
-
-        if data["souvenirs"]:
-            lines.append("\nБанк сувениров для аукциона:")
-            for i, item in enumerate(data["souvenirs"], 1):
-                lines.append(f"{i}. {item['title']} — от {item['cost']} коинов")
-
-        send_message(peer_id, "\n".join(lines), keyboard=_activities_keyboard(data))
+        send_message(peer_id, _activities_text(data), keyboard=_activities_keyboard(data))
 
     elif text == "Мои результаты":
         send_message(peer_id, result_history(data, user))

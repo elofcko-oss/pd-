@@ -88,15 +88,79 @@ def course_claimed(data, uid):
     return activity_attempts_used(data, uid, COURSE) >= 1
 
 
-def proof_attachments(items):
-    refs = []
-    for item in items:
+def _collect_attachments(items: list[dict[str, Any]], refs: list[str], seen: set[str]) -> None:
+    for item in items or ():
         kind = item.get("type")
-        if kind not in ("photo", "video", "doc"):
+        if kind not in ("photo", "video", "doc", "wall"):
             continue
-        media = item[kind]
-        ref = f"{kind}{media['owner_id']}_{media['id']}"
+        media = item.get(kind) or {}
+        owner_id = media.get("owner_id")
+        if owner_id is None and kind == "wall":
+            owner_id = media.get("from_id")
+        media_id = media.get("id")
+        if owner_id is None or media_id is None:
+            continue
+        ref = f"{kind}{owner_id}_{media_id}"
         if media.get("access_key"):
-            ref += "_" + media["access_key"]
-        refs.append(ref)
+            ref += "_" + str(media["access_key"])
+        if ref not in seen:
+            seen.add(ref)
+            refs.append(ref)
+
+
+def _walk_nested_messages(
+    fwd_messages: Optional[list[dict[str, Any]]],
+    reply_message: Optional[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    nested: list[dict[str, Any]] = []
+    stack: list[dict[str, Any]] = []
+    if reply_message:
+        stack.append(reply_message)
+    if fwd_messages:
+        stack.extend(reversed(fwd_messages))
+    while stack:
+        current = stack.pop()
+        if not isinstance(current, dict):
+            continue
+        nested.append(current)
+        if current.get("fwd_messages"):
+            stack.extend(reversed(current["fwd_messages"]))
+        if current.get("reply_message"):
+            stack.append(current["reply_message"])
+    return nested
+
+
+def proof_attachments(
+    items: list[dict[str, Any]],
+    fwd_messages: Optional[list[dict[str, Any]]] = None,
+    reply_message: Optional[dict[str, Any]] = None,
+) -> list[str]:
+    refs: list[str] = []
+    seen: set[str] = set()
+    _collect_attachments(items, refs, seen)
+    for nested in _walk_nested_messages(fwd_messages, reply_message):
+        _collect_attachments(nested.get("attachments") or [], refs, seen)
     return refs
+
+
+def extract_proof_notes(
+    items: list[dict[str, Any]],
+    fwd_messages: Optional[list[dict[str, Any]]] = None,
+    reply_message: Optional[dict[str, Any]] = None,
+) -> list[str]:
+    notes: list[str] = []
+    for item in items or ():
+        if item.get("type") == "link":
+            url = (item.get("link") or {}).get("url")
+            if url:
+                notes.append(url)
+    for nested in _walk_nested_messages(fwd_messages, reply_message):
+        ntext = (nested.get("text") or "").strip()
+        if ntext:
+            notes.append(f"Переслано: {ntext}")
+        for item in nested.get("attachments") or ():
+            if item.get("type") == "link":
+                url = (item.get("link") or {}).get("url")
+                if url:
+                    notes.append(url)
+    return notes

@@ -48,6 +48,9 @@ def send_message(
     *,
     attachments: Optional[list[str]] = None,
 ) -> None:
+    if not text and not attachments:
+        return
+    attachments = list(attachments) if attachments else None
     # Запас по длине учитывает эмодзи, которые в VK могут занимать две позиции.
     chunks = []
     while len(text) > 2000:
@@ -142,5 +145,9 @@ def deliver(messages):
         try:
             vk.messages.send(**params)
         except (RequestException, VkApiError) as error:
-            logging.warning("Не удалось доставить сообщение ВК в диалог %s (%s)",
-                            params["peer_id"], type(error).__name__)
+            logging.warning(
+                "Не удалось доставить сообщение ВК в диалог %s (%s: %s)",
+                params["peer_id"],
+                type(error).__name__,
+                error,
+            )

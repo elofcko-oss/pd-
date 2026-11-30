@@ -1,12 +1,13 @@
 """Аукцион сувениров и рейтинг участников по балансу ДОБРО.Коинов."""
 from typing import Any, Optional
 
+from .eco import pause_eco
 from .storage import ensure_user, save_data, set_user_state, user_admin_ref
 from .vk import MAIN_KEYBOARD, make_keyboard, notify_admins, parse_payload, send_message
 
 
 def min_next_bid(lot: dict[str, Any]) -> int:
-    if lot["current_bid"] <= 0:
+    if lot.get("leader_id") is None:
         return int(lot["start_price"])
     return int(lot["current_bid"]) + int(lot["min_step"])
 
@@ -50,48 +51,55 @@ def show_souvenirs_and_auction(data: dict[str, Any], user: dict[str, Any], peer_
         for i, item in enumerate(data["souvenirs"], 1):
             lines.append(f"{i}. {item['title']} — от {item['cost']} коинов")
 
+    is_dm = peer_id == user["user_id"]
     lot = data.get("auction")
     if lot and lot.get("status") == "active":
         lines.append("")
         lines.append(format_lot_card(lot, user["balance"]))
-        send_message(peer_id, "\n".join(lines), keyboard=auction_keyboard(lot))
+        kb = auction_keyboard(lot) if is_dm else None
+        send_message(peer_id, "\n".join(lines), keyboard=kb)
     else:
         lines.append("\nАктивных торгов сейчас нет — следите за объявлениями организаторов.")
-        send_message(peer_id, "\n".join(lines), keyboard=MAIN_KEYBOARD)
+        send_message(peer_id, "\n".join(lines), keyboard=MAIN_KEYBOARD if is_dm else None)
 
 
 def place_bid(data: dict[str, Any], user: dict[str, Any], peer_id: int, amount: int) -> None:
+    uid = user["user_id"]
+    is_dm = peer_id == uid
     lot = data.get("auction")
     if not lot or lot.get("status") != "active":
-        set_user_state(data, user["user_id"], None, draft={})
-        send_message(peer_id, "Сейчас нет активного аукциона.", keyboard=MAIN_KEYBOARD)
+        if is_dm:
+            set_user_state(data, uid, None, draft={})
+        send_message(peer_id, "Сейчас нет активного аукциона.", keyboard=MAIN_KEYBOARD if is_dm else None)
         return
 
-    uid = user["user_id"]
+    kb = auction_keyboard(lot) if is_dm else None
     if lot.get("leader_id") == uid:
-        set_user_state(data, uid, None, draft={})
+        if is_dm:
+            set_user_state(data, uid, None, draft={})
         send_message(
             peer_id,
             f"Вы уже лидируете по лоту «{lot['title']}» со ставкой {lot['current_bid']} коинов.",
-            keyboard=auction_keyboard(lot),
+            keyboard=kb,
         )
         return
 
     needed = min_next_bid(lot)
-    if amount < needed:
+    if amount < 0 or amount < needed:
         send_message(
             peer_id,
             f"Ставка должна быть не меньше {needed} ДОБРО.Коинов (текущая: {lot['current_bid']}, шаг: {lot['min_step']}).",
-            keyboard=auction_keyboard(lot),
+            keyboard=kb,
         )
         return
 
     if user["balance"] < amount:
-        set_user_state(data, uid, None, draft={})
+        if is_dm:
+            set_user_state(data, uid, None, draft={})
         send_message(
             peer_id,
             f"Недостаточно ДОБРО.Коинов для ставки {amount}. Ваш баланс: {user['balance']} коинов.",
-            keyboard=auction_keyboard(lot),
+            keyboard=kb,
         )
         return
 
@@ -104,23 +112,25 @@ def place_bid(data: dict[str, Any], user: dict[str, Any], peer_id: int, amount: 
         "user_name": user["name"],
         "amount": amount,
     })
-    set_user_state(data, uid, None, draft={})
+    if is_dm:
+        set_user_state(data, uid, None, draft={})
     save_data(data)
 
     send_message(
         peer_id,
         f"Ставка принята! Вы лидируете по лоту «{lot['title']}» со ставкой {amount} ДОБРО.Коинов.",
-        keyboard=auction_keyboard(lot),
+        keyboard=auction_keyboard(lot) if is_dm else None,
     )
 
     if prev_leader_id and prev_leader_id != uid:
+        prev_user = data["users"].get(str(prev_leader_id), {})
         nxt = min_next_bid(lot)
         send_message(
             prev_leader_id,
             f"Вашу ставку по лоту «{lot['title']}» перебили!\n"
             f"Новая ставка: {amount} коинов (лидер: {user['name']}).\n"
             f"Чтобы вернуть лидерство, нужна ставка от {nxt} коинов.",
-            keyboard=auction_keyboard(lot),
+            keyboard=auction_keyboard(lot) if not prev_user.get("state") else None,
         )
 
     notify_admins(
@@ -173,7 +183,7 @@ def start_auction(
     for u in data["users"].values():
         uid = u.get("user_id")
         if uid and uid != peer_id:
-            send_message(uid, announcement, keyboard=kb)
+            send_message(uid, announcement, keyboard=kb if not u.get("state") else None)
             notified += 1
 
     send_message(
@@ -319,15 +329,26 @@ def handle_auction(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
     from_id = msg["from_id"]
     text = msg.get("text", "").strip()
     payload = parse_payload(msg.get("payload"))
+    state = user.get("state")
 
-    if payload.get("auction_refresh") or text == "Обновить аукцион":
+    if payload.get("auction_refresh") or (text == "Обновить аукцион" and state in (None, "waiting_auction_bid")):
+        if peer_id == from_id:
+            pause_eco(user)
+            if state == "waiting_auction_bid":
+                set_user_state(data, from_id, None, draft={})
         show_souvenirs_and_auction(data, user, peer_id)
         return True
 
     if "auction_bid" in payload:
+        if peer_id == from_id:
+            pause_eco(user)
         lot = data.get("auction")
         if not lot or lot.get("status") != "active" or payload.get("lot_id") != lot["id"]:
-            send_message(peer_id, "Этот лот уже завершён. Откройте «Сувениры / Аукцион» для актуального статуса.", keyboard=MAIN_KEYBOARD)
+            send_message(
+                peer_id,
+                "Этот лот уже завершён. Откройте «Сувениры / Аукцион» для актуального статуса.",
+                keyboard=MAIN_KEYBOARD if peer_id == from_id else None,
+            )
             return True
         try:
             amount = int(payload["auction_bid"])
@@ -336,7 +357,8 @@ def handle_auction(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
         place_bid(data, user, peer_id, amount)
         return True
 
-    if payload.get("auction_custom") or text == "Своя ставка":
+    if payload.get("auction_custom") or (text == "Своя ставка" and state in (None, "waiting_auction_bid")):
+        pause_eco(user)
         lot = data.get("auction")
         if not lot or lot.get("status") != "active":
             send_message(peer_id, "Сейчас нет активного аукциона.", keyboard=MAIN_KEYBOARD)
@@ -353,7 +375,7 @@ def handle_auction(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
         )
         return True
 
-    if user.get("state") == "waiting_auction_bid":
+    if state == "waiting_auction_bid":
         lot = data.get("auction")
         if not lot or lot.get("status") != "active" or user.get("draft", {}).get("lot_id") != lot["id"]:
             set_user_state(data, from_id, None, draft={})
