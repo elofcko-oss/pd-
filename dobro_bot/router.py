@@ -1,4 +1,5 @@
 import re
+import time
 from typing import Any, Callable
 
 from .admin import handle_admin_command
@@ -10,16 +11,19 @@ from .builtins import (
     enabled_builtins,
     handle_builtin,
 )
+from .config import ADMIN_IDS
 from .eco import MODULES, handle_eco, pause_eco
 from .forum import (
     activity_limit_label,
     can_submit_activity,
     extract_proof_notes,
+    extract_proof_urls,
     proof_attachments,
 )
 from .storage import (
     ensure_user,
     next_id,
+    now_iso,
     result_history,
     save_data,
     set_user_identity,
@@ -29,6 +33,7 @@ from .storage import (
 from .vk import (
     MAIN_KEYBOARD,
     deliver,
+    make_inline_keyboard,
     make_keyboard,
     notify_admins,
     parse_payload,
@@ -41,16 +46,90 @@ ABOUT_TEXT = (
     "Выполняйте задания и активности программы, копите виртуальную валюту ДОБРО.Коины "
     "и участвуйте в обмене на сувенирную продукцию в формате аукциона.\n\n"
     "Что доступно в меню:\n"
-    "• Мой баланс — текущий счёт ДОБРО.Коинов;\n"
-    "• Активности — перечень активностей, их стоимость и сувениры;\n"
+    "• Мой баланс ДОБРО.Коинов — текущий счёт;\n"
+    "• Список активностей — перечень активностей, их стоимость и сувениры;\n"
     "• Мои результаты — история выполненных активностей и заявок;\n"
-    "• Прислать результат — фиксация выполнения задания (текст, фото, видео, документ);\n"
+    "• Фиксация результатов — отправка подтверждения выполнения (текст, фото, видео, документ, репост);\n"
     "• Задать вопрос — обращение к организаторам;\n"
     "• Сувениры / Аукцион — банк сувениров и участие в торгах;\n"
     "• Мой профиль — ваши ФИО / ник для организаторов."
 )
 
 _MENTION_RE = re.compile(r"^\[club\d+\|[^\]]+\]\s*[,:\-]?\s*", re.IGNORECASE)
+
+# Антиспам-лимиты для обычных участников (не распространяются на ADMIN_IDS)
+BURST_LIMIT = 12
+BURST_WINDOW_SEC = 10.0
+SUBMISSION_LIMIT = 3
+SUBMISSION_WINDOW_SEC = 60.0
+QUESTION_COOLDOWN_SEC = 20.0
+
+_burst_hits: dict[int, list[float]] = {}
+_burst_warned_until: dict[int, float] = {}
+_submission_hits: dict[int, list[float]] = {}
+_question_last: dict[int, float] = {}
+
+
+def reset_rate_limits() -> None:
+    _burst_hits.clear()
+    _burst_warned_until.clear()
+    _submission_hits.clear()
+    _question_last.clear()
+
+
+def _check_burst(uid: int) -> tuple[bool, bool]:
+    """Возвращает (allowed, should_warn)."""
+    if uid in ADMIN_IDS or BURST_LIMIT <= 0:
+        return True, False
+    now = time.monotonic()
+    hits = [t for t in _burst_hits.get(uid, []) if now - t < BURST_WINDOW_SEC]
+    if len(hits) >= BURST_LIMIT:
+        _burst_hits[uid] = hits
+        warn = now >= _burst_warned_until.get(uid, 0.0)
+        if warn:
+            _burst_warned_until[uid] = now + BURST_WINDOW_SEC
+        return False, warn
+    hits.append(now)
+    _burst_hits[uid] = hits
+    return True, False
+
+
+def _check_submission_rate(uid: int) -> int:
+    """Возвращает 0 если можно отправить заявку, иначе число секунд до снятия ограничения."""
+    if uid in ADMIN_IDS or SUBMISSION_LIMIT <= 0:
+        return 0
+    now = time.monotonic()
+    hits = [t for t in _submission_hits.get(uid, []) if now - t < SUBMISSION_WINDOW_SEC]
+    _submission_hits[uid] = hits
+    if len(hits) >= SUBMISSION_LIMIT:
+        return max(1, int(SUBMISSION_WINDOW_SEC - (now - hits[0])) + 1)
+    return 0
+
+
+def _record_submission_hit(uid: int) -> None:
+    if uid in ADMIN_IDS or SUBMISSION_LIMIT <= 0:
+        return
+    now = time.monotonic()
+    hits = [t for t in _submission_hits.get(uid, []) if now - t < SUBMISSION_WINDOW_SEC]
+    hits.append(now)
+    _submission_hits[uid] = hits
+
+
+def _check_question_cooldown(uid: int) -> int:
+    if uid in ADMIN_IDS or QUESTION_COOLDOWN_SEC <= 0:
+        return 0
+    now = time.monotonic()
+    last = _question_last.get(uid)
+    if last is not None and now - last < QUESTION_COOLDOWN_SEC:
+        return max(1, int(QUESTION_COOLDOWN_SEC - (now - last)) + 1)
+    return 0
+
+
+def _record_question_hit(uid: int) -> None:
+    if uid in ADMIN_IDS or QUESTION_COOLDOWN_SEC <= 0:
+        return
+    _question_last[uid] = time.monotonic()
+
 
 ModuleHandler = Callable[[dict[str, Any], dict[str, Any], dict[str, Any]], bool]
 MODULE_HANDLERS: list[ModuleHandler] = []
@@ -91,7 +170,7 @@ def _activities_text(data: dict[str, Any]) -> str:
             lines.append(f"• [{label}] {item['title']} — {reward_str} ({builtin_limit_label(item)})")
 
     if data["activities"]:
-        lines.append("\nЗадания организатора (раздел «Прислать результат»):")
+        lines.append("\nЗадания организатора (раздел «Фиксация результатов»):")
         for i, act in enumerate(data["activities"], 1):
             lines.append(f"{i}. {act['name']} — {act['cost']} коинов ({activity_limit_label(act)})")
 
@@ -111,7 +190,7 @@ def _activities_keyboard(data: dict[str, Any]) -> dict[str, Any]:
     # Максимум 8 строк под активности, чтобы оставить 2 строки под навигацию (лимит ВК — 10 строк).
     for i in range(0, min(len(buttons), 16), 2):
         rows.append(buttons[i : i + 2])
-    rows.append(["Прислать результат", "Сувениры / Аукцион"])
+    rows.append(["Фиксация результатов", "Сувениры / Аукцион"])
     rows.append(["Меню"])
     return make_keyboard(rows)
 
@@ -180,7 +259,7 @@ def _handle_group_chat(data: dict[str, Any], msg: dict[str, Any]) -> bool:
         send_message(
             peer_id,
             "Чтобы сдавать задания, проходить викторины, задавать вопросы и настроить профиль, напишите мне в личные сообщения сообщества.\n"
-            "В беседе доступны: «Активности», «Мой баланс», «Сувениры / Аукцион».",
+            "В беседе доступны: «Список активностей», «Мой баланс ДОБРО.Коинов», «Сувениры / Аукцион».",
             keyboard=None,
         )
         return True
@@ -196,11 +275,20 @@ def handle_message(data: dict, msg: dict) -> None:
     user = data["users"].get(str(uid), {})
     if mid and mid <= user.get("last_messages", {}).get(peer, 0):
         return
+
+    is_dm = msg["peer_id"] == uid
+    if is_dm:
+        allowed, should_warn = _check_burst(uid)
+        if not allowed:
+            if should_warn:
+                send_message(msg["peer_id"], "Слишком много сообщений подряд. Подождите несколько секунд.")
+            return
+
     messages: list[dict[str, Any]] = []
     token = pending_messages.set(messages)
     handled = True
     try:
-        if msg["peer_id"] != uid:
+        if not is_dm:
             handled = _handle_group_chat(data, msg)
         else:
             route_message(data, msg)
@@ -211,6 +299,22 @@ def handle_message(data: dict, msg: dict) -> None:
     if handled or messages:
         save_data(data)
         deliver(messages)
+
+
+_MENU_ESCAPE_LABELS = {
+    "Начало",
+    "Мой баланс",
+    "Мой баланс ДОБРО.Коинов",
+    "Активности",
+    "Список активностей",
+    "Мои результаты",
+    "Прислать результат",
+    "Фиксация результатов",
+    "Фиксации результатов",
+    "Задать вопрос",
+    "Сувениры / Аукцион",
+    "Мой профиль",
+}
 
 
 def route_message(data: dict, msg: dict) -> None:
@@ -244,7 +348,7 @@ def route_message(data: dict, msg: dict) -> None:
     if handle_admin_command(data, peer_id, from_id, text, msg=msg):
         return
 
-    if any(text == b["action"]["label"] for row in MAIN_KEYBOARD["buttons"] for b in row) and user["state"]:
+    if text in _MENU_ESCAPE_LABELS and user["state"]:
         pause_eco(user)
         set_user_state(data, from_id, None, draft={})
 
@@ -285,14 +389,14 @@ def route_message(data: dict, msg: dict) -> None:
             if idx < 0 or idx >= len(user["draft"].get("names", data["activities"])):
                 raise ValueError()
         except ValueError:
-            send_message(peer_id, "Введите номер активности из списка или «Отмена».")
+            send_message(peer_id, "Введите номер активности из списка или «Отмена».", keyboard=make_keyboard([["Отмена", "Меню"]]))
             return
 
         names = user["draft"].get("names")
         name = names[idx] if names is not None else data["activities"][idx]["name"]
         activity = next((a for a in data["activities"] if a["name"] == name), None)
         if activity is None:
-            send_message(peer_id, "Задание снято. Нажми «Прислать результат», чтобы обновить список.")
+            send_message(peer_id, "Задание снято. Откройте «Фиксация результатов», чтобы обновить список.")
             return
         allowed, reason = can_submit_activity(data, from_id, activity)
         if not allowed:
@@ -301,16 +405,29 @@ def route_message(data: dict, msg: dict) -> None:
         draft = {"activity": name, "cost": activity["cost"]}
         set_user_state(data, from_id, "waiting_submission_proof", draft=draft)
         hint = activity.get("instructions", "Отправь текст или прикрепи фото, видео, документ либо репост.")
-        send_message(peer_id, f"«{name}» — {activity['cost']} коинов. {hint}")
+        send_message(peer_id, f"«{name}» — {activity['cost']} коинов. {hint}", keyboard=make_keyboard([["Отмена", "Меню"]]))
         return
 
     if user["state"] == "waiting_submission_proof":
+        wait_sec = _check_submission_rate(from_id)
+        if wait_sec > 0:
+            send_message(
+                peer_id,
+                f"Вы отправляете заявки слишком часто. Повторите через {wait_sec} сек. (или нажмите «Отмена»).",
+                keyboard=make_keyboard([["Отмена", "Меню"]]),
+            )
+            return
         refs = proof_attachments(attachments, fwd_messages, reply_message)
         extra_notes = extract_proof_notes(attachments, fwd_messages, reply_message)
+        urls = extract_proof_urls(attachments, fwd_messages, reply_message)
         comment_parts = [p for p in [text, *extra_notes] if p]
         comment = "\n".join(comment_parts)
         if not refs and not comment:
-            send_message(peer_id, "Пришли текст, ссылку, фото, видео, документ или репост для проверки.")
+            send_message(
+                peer_id,
+                "Пришли текст, ссылку, фото, видео, документ или репост для проверки.",
+                keyboard=make_keyboard([["Отмена", "Меню"]]),
+            )
             return
         submission = {
             "id": next_id(data["submissions"]),
@@ -320,30 +437,57 @@ def route_message(data: dict, msg: dict) -> None:
             "comment": comment,
             "attachments_count": len(refs),
             "attachments": refs,
+            "attachment_urls": urls,
+            "source_peer_id": peer_id,
+            "source_cmid": msg.get("conversation_message_id"),
             "event": data.get("event_number", 1),
             "cost": user["draft"].get("cost"),
             "status": "на проверке",
+            "created_at": now_iso(),
         }
         data["submissions"].append(submission)
+        _record_submission_hit(from_id)
         set_user_state(data, from_id, None, draft={})
-        send_message(peer_id, f"Результат отправлен на проверку! Номер заявки: #{submission['id']}.")
+        sid = submission["id"]
+        send_message(peer_id, f"Результат отправлен на проверку! Номер заявки: #{sid}.")
+        inline_kb = make_inline_keyboard([
+            [(f"Показать #{sid}", "primary", {"admin_cmd": f"/proof {sid}"})],
+            [
+                (f"Принять #{sid}", "positive", {"admin_cmd": f"/review {sid} принято"}),
+                (f"Отклонить #{sid}", "negative", {"admin_reject": sid}),
+            ],
+        ])
         notify_admins(
-            f"Новая заявка #{submission['id']} от {user_admin_ref(from_id, user['name'])}\n"
+            f"Новая заявка #{sid} от {user_admin_ref(from_id, user['name'])}\n"
+            f"Время: {submission['created_at']}\n"
             f"Задание: «{submission['activity']}» ({submission['cost']} коинов)\n"
             f"Комментарий: {submission['comment'] or '—'}\n"
             f"Вложений: {submission['attachments_count']}\n\n"
-            f"Посмотреть: /proof {submission['id']}\n"
-            f"Принять: /review {submission['id']} принято\n"
-            f"Отклонить: /review {submission['id']} не_принято <причина>",
+            f"Посмотреть: /proof {sid}\n"
+            f"Принять: /review {sid} принято\n"
+            f"Отклонить: /review {sid} не_принято <причина>",
+            keyboard=inline_kb,
         )
         return
 
     if user["state"] == "waiting_question":
+        wait_sec = _check_question_cooldown(from_id)
+        if wait_sec > 0:
+            send_message(
+                peer_id,
+                f"Подождите {wait_sec} сек. перед отправкой следующего вопроса (или нажмите «Отмена»).",
+                keyboard=make_keyboard([["Отмена", "Меню"]]),
+            )
+            return
         refs = proof_attachments(attachments, fwd_messages, reply_message)
         extra_notes = extract_proof_notes(attachments, fwd_messages, reply_message)
         q_text = "\n".join([p for p in [text, *extra_notes] if p])
         if not q_text and not refs:
-            send_message(peer_id, "Напишите текст вопроса (можно прикрепить скриншот) или нажмите «Отмена».")
+            send_message(
+                peer_id,
+                "Напишите текст вопроса (можно прикрепить скриншот) или нажмите «Отмена».",
+                keyboard=make_keyboard([["Отмена", "Меню"]]),
+            )
             return
         question_item = {
             "id": next_id(data["questions"]),
@@ -354,14 +498,21 @@ def route_message(data: dict, msg: dict) -> None:
             "status": "открыт",
             "answer": "",
             "event": data.get("event_number", 1),
+            "created_at": now_iso(),
         }
         data["questions"].append(question_item)
+        _record_question_hit(from_id)
         set_user_state(data, from_id, None, draft={})
-        send_message(peer_id, f"Ваш вопрос #{question_item['id']} отправлен организаторам.")
+        qid = question_item["id"]
+        send_message(peer_id, f"Ваш вопрос #{qid} отправлен организаторам.")
+        inline_kb = make_inline_keyboard([
+            [(f"Ответить #{qid}", "primary", {"admin_answer": qid})]
+        ])
         notify_admins(
-            f"Новый вопрос #{question_item['id']} от {user_admin_ref(from_id, user['name'])}:\n"
-            f"{question_item['text']}\n\nОтветить: /answer {question_item['id']} <текст ответа>",
+            f"Новый вопрос #{qid} ({question_item['created_at']}) от {user_admin_ref(from_id, user['name'])}:\n"
+            f"{question_item['text']}\n\nОтветить: /answer {qid} <текст ответа>",
             attachments=refs or None,
+            keyboard=inline_kb,
         )
         return
 
@@ -382,11 +533,11 @@ def route_message(data: dict, msg: dict) -> None:
             for i, act in enumerate(data["activities"], 1):
                 lines.append(f"{i}. {act['name']} ({act['cost']} коинов, {activity_limit_label(act)})")
             set_user_state(data, from_id, "waiting_submission_activity", draft={"names": [a["name"] for a in data["activities"]]})
-            send_message(peer_id, "\n".join(lines))
+            send_message(peer_id, "\n".join(lines), keyboard=make_keyboard([["Отмена", "Меню"]]))
 
     elif text == "Задать вопрос":
         set_user_state(data, from_id, "waiting_question", draft={})
-        send_message(peer_id, "Напишите ваш вопрос организаторам (или «Отмена»).")
+        send_message(peer_id, "Напишите ваш вопрос организаторам (или нажмите «Отмена»).", keyboard=make_keyboard([["Отмена", "Меню"]]))
 
     elif text == "Сувениры / Аукцион":
         show_souvenirs_and_auction(data, user, peer_id)

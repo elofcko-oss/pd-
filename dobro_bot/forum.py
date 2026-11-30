@@ -164,3 +164,42 @@ def extract_proof_notes(
                 if url:
                     notes.append(url)
     return notes
+
+
+def _collect_urls(items: list[dict[str, Any]], urls: list[str], seen: set[str]) -> None:
+    for item in items or ():
+        kind = item.get("type")
+        media = item.get(kind) or {} if kind else {}
+        url = ""
+        if kind == "photo":
+            sizes = media.get("sizes") or []
+            if sizes:
+                best = max(sizes, key=lambda s: (s.get("width", 0) * s.get("height", 0)))
+                url = best.get("url") or ""
+        elif kind == "doc":
+            url = media.get("url") or ""
+        elif kind == "video":
+            url = media.get("player") or ""
+            if not url and media.get("owner_id") is not None and media.get("id") is not None:
+                url = f"https://vk.com/video{media['owner_id']}_{media['id']}"
+        elif kind == "wall":
+            owner_id = media.get("owner_id") if media.get("owner_id") is not None else media.get("from_id")
+            if owner_id is not None and media.get("id") is not None:
+                url = f"https://vk.com/wall{owner_id}_{media['id']}"
+        if url and url not in seen:
+            seen.add(url)
+            urls.append(url)
+
+
+def extract_proof_urls(
+    items: list[dict[str, Any]],
+    fwd_messages: Optional[list[dict[str, Any]]] = None,
+    reply_message: Optional[dict[str, Any]] = None,
+) -> list[str]:
+    """Резервные прямые ссылки на вложения на случай, если VK не даст переслать приватный файл."""
+    urls: list[str] = []
+    seen: set[str] = set()
+    _collect_urls(items, urls, seen)
+    for nested in _walk_nested_messages(fwd_messages, reply_message):
+        _collect_urls(nested.get("attachments") or [], urls, seen)
+    return urls

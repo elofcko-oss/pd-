@@ -2,7 +2,7 @@
 from typing import Any, Optional
 
 from .eco import pause_eco
-from .storage import ensure_user, save_data, set_user_state, user_admin_ref
+from .storage import ensure_user, now_iso, save_data, set_user_state, user_admin_ref
 from .vk import MAIN_KEYBOARD, make_keyboard, notify_admins, parse_payload, send_message
 
 
@@ -111,6 +111,7 @@ def place_bid(data: dict[str, Any], user: dict[str, Any], peer_id: int, amount: 
         "user_id": uid,
         "user_name": user["name"],
         "amount": amount,
+        "created_at": now_iso(),
     })
     if is_dm:
         set_user_state(data, uid, None, draft={})
@@ -169,6 +170,7 @@ def start_auction(
         "bids": [],
         "event": data.get("event_number", 1),
         "status": "active",
+        "created_at": now_iso(),
     }
     data["auction"] = lot
     save_data(data)
@@ -204,6 +206,7 @@ def finish_auction(data: dict[str, Any], peer_id: int) -> None:
     leader_id = lot.get("leader_id")
     if not leader_id:
         lot["status"] = "без ставок"
+        lot["finished_at"] = now_iso()
         data.setdefault("auction_history", []).append(lot)
         data["auction"] = None
         save_data(data)
@@ -228,8 +231,10 @@ def finish_auction(data: dict[str, Any], peer_id: int) -> None:
         "coins": -winning_bid,
         "status": "выиграно",
         "event": event,
+        "created_at": now_iso(),
     })
     lot["status"] = "завершён"
+    lot["finished_at"] = now_iso()
     data.setdefault("auction_history", []).append(lot)
     data["auction"] = None
     save_data(data)
@@ -266,6 +271,7 @@ def cancel_auction(data: dict[str, Any], peer_id: Optional[int], reason: str = "
         return False
 
     lot["status"] = reason
+    lot["finished_at"] = now_iso()
     data.setdefault("auction_history", []).append(lot)
     data["auction"] = None
     save_data(data)

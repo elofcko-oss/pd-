@@ -4,9 +4,16 @@ from uuid import uuid4
 
 from .content import MODULES
 from .eco import pause_eco
-from .forum import extract_proof_notes, proof_attachments
-from .storage import next_id, save_data, set_user_state, user_admin_ref
-from .vk import MAIN_KEYBOARD, make_keyboard, notify_admins, parse_payload, send_message
+from .forum import extract_proof_notes, extract_proof_urls, proof_attachments
+from .storage import next_id, now_iso, save_data, set_user_state, user_admin_ref
+from .vk import (
+    MAIN_KEYBOARD,
+    make_inline_keyboard,
+    make_keyboard,
+    notify_admins,
+    parse_payload,
+    send_message,
+)
 
 KIND_LABELS = {
     "quiz": "Викторина",
@@ -526,6 +533,7 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
             "coins": score,
             "maximum": max_coins,
             "answers": draft["answers"],
+            "created_at": now_iso(),
         })
         item.setdefault("responses", []).append({
             "user_id": from_id,
@@ -533,6 +541,7 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
             "event": event,
             "score": score,
             "answers": draft["answers"],
+            "created_at": now_iso(),
         })
         set_user_state(data, from_id, None, draft={})
         send_message(
@@ -577,12 +586,14 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
             "activity": item["title"],
             "status": "выполнено",
             "coins": reward,
+            "created_at": now_iso(),
         })
         item.setdefault("responses", []).append({
             "user_id": from_id,
             "user_name": user["name"],
             "event": event,
             "answers": draft["answers"],
+            "created_at": now_iso(),
         })
         set_user_state(data, from_id, None, draft={})
         send_message(
@@ -598,9 +609,16 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
             _send_photocross_task(peer_id, item, draft, "Для фотокросса нужно прикрепить хотя бы одно фото, видео или документ.")
             return True
         extra_notes = extract_proof_notes(attachments, msg.get("fwd_messages"), msg.get("reply_message"))
+        urls = extract_proof_urls(attachments, msg.get("fwd_messages"), msg.get("reply_message"))
         caption_text = " ".join([p for p in [text, *extra_notes] if p])
         task_text = item["tasks"][draft["step"]]
-        draft["collected"].append({"task": task_text, "comment": caption_text, "attachments": refs})
+        draft["collected"].append({
+            "task": task_text,
+            "comment": caption_text,
+            "attachments": refs,
+            "urls": urls,
+            "cmid": msg.get("conversation_message_id"),
+        })
         draft["step"] += 1
         if draft["step"] < len(item["tasks"]):
             save_data(data)
@@ -608,9 +626,14 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
             return True
 
         all_refs: list[str] = []
+        all_urls: list[str] = []
+        all_cmids: list[int] = []
         comment_lines: list[str] = []
         for idx, entry in enumerate(draft["collected"], 1):
             all_refs.extend(entry["attachments"])
+            all_urls.extend(entry.get("urls", []))
+            if entry.get("cmid"):
+                all_cmids.append(entry["cmid"])
             caption = f" — {entry['comment']}" if entry["comment"] else ""
             comment_lines.append(f"{idx}. {entry['task']}{caption} (файлов: {len(entry['attachments'])})")
 
@@ -623,9 +646,13 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
             "comment": "\n".join(comment_lines),
             "attachments_count": len(all_refs),
             "attachments": all_refs,
+            "attachment_urls": all_urls,
+            "source_peer_id": peer_id,
+            "source_cmids": all_cmids,
             "event": event,
             "cost": int(item["reward"]),
             "status": "на проверке",
+            "created_at": now_iso(),
         }
         data["submissions"].append(submission)
         set_user_state(data, from_id, None, draft={})
@@ -633,14 +660,24 @@ def handle_builtin(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
             peer_id,
             f"Фотокросс «{item['title']}» отправлен на проверку организаторам! Номер заявки: #{submission['id']}.",
         )
+        sid = submission["id"]
+        inline_kb = make_inline_keyboard([
+            [(f"Показать #{sid}", "primary", {"admin_cmd": f"/proof {sid}"})],
+            [
+                (f"Принять #{sid}", "positive", {"admin_cmd": f"/review {sid} принято"}),
+                (f"Отклонить #{sid}", "negative", {"admin_reject": sid}),
+            ],
+        ])
         notify_admins(
-            f"Новая заявка #{submission['id']} (фотокросс) от {user_admin_ref(from_id, user['name'])}\n"
+            f"Новая заявка #{sid} (фотокросс) от {user_admin_ref(from_id, user['name'])}\n"
+            f"Время: {submission['created_at']}\n"
             f"Задание: «{submission['activity']}» ({submission['cost']} коинов)\n"
             f"Вложений: {submission['attachments_count']}\n"
             f"{submission['comment']}\n\n"
-            f"Посмотреть: /proof {submission['id']}\n"
-            f"Принять: /review {submission['id']} принято\n"
-            f"Отклонить: /review {submission['id']} не_принято <причина>",
+            f"Посмотреть: /proof {sid}\n"
+            f"Принять: /review {sid} принято\n"
+            f"Отклонить: /review {sid} не_принято <причина>",
+            keyboard=inline_kb,
         )
         return True
 

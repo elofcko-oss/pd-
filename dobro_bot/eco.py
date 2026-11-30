@@ -2,7 +2,7 @@ import json
 from uuid import uuid4
 
 from .content import MODULES
-from .storage import save_data
+from .storage import now_iso, save_data
 from .vk import send_message
 
 
@@ -107,7 +107,7 @@ def handle_eco(data, user, msg):
     user["balance"] += score
     user["completed"].append({"module": module.key, "event": event, "activity": module.title,
                               "status": "выполнено", "coins": score, "answers": draft["answers"],
-                              "maximum": module.maximum})
+                              "maximum": module.maximum, "created_at": now_iso()})
     user.update(state=None, draft={})
     save_data(data)
     send_message(peer, f"{feedback}\n\n{summary}\nНачислено {score} ДОБРО.Коинов. Баланс: {user['balance']}.")

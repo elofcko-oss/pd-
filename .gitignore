@@ -2,3 +2,8 @@ __pycache__/
 .venv/
 .env
 /data.json
+*.bak
+backups/
+exports/
+*.log
+*.log.*
