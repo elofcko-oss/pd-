@@ -1,22 +1,47 @@
 from typing import Any, Callable
 
 from .admin import handle_admin_command
-from .eco import MODULES, handle_eco, keyboard, pause_eco
-from .forum import COURSE, course_claimed, proof_attachments
-from .storage import save_data, result_history, ensure_user, record_activity_result, set_user_state
-from .vk import MAIN_KEYBOARD, deliver, pending_messages, send_message
+from .auction import handle_auction, show_souvenirs_and_auction
+from .builtins import (
+    KIND_LABELS,
+    builtin_limit_label,
+    builtin_max_coins,
+    enabled_builtins,
+    handle_builtin,
+)
+from .eco import MODULES, handle_eco, pause_eco
+from .forum import activity_limit_label, can_submit_activity, proof_attachments
+from .storage import (
+    ensure_user,
+    record_activity_result,
+    result_history,
+    save_data,
+    set_user_identity,
+    set_user_state,
+    user_admin_ref,
+)
+from .vk import (
+    MAIN_KEYBOARD,
+    deliver,
+    make_keyboard,
+    notify_admins,
+    parse_payload,
+    pending_messages,
+    send_message,
+)
 
 ABOUT_TEXT = (
     "Привет! Я бот мотивационной программы «ДОБРО.Коины».\n\n"
     "Выполняйте задания и активности программы, копите виртуальную валюту ДОБРО.Коины "
-    "и участвуйте в обмене на сувенирную продукцию (в том числе в формате аукциона).\n\n"
+    "и участвуйте в обмене на сувенирную продукцию в формате аукциона.\n\n"
     "Что доступно в меню:\n"
     "• Мой баланс — текущий счёт ДОБРО.Коинов;\n"
-    "• Активности — список активностей и их стоимость;\n"
-    "• Мои результаты — история выполненных активностей;\n"
-    "• Прислать результат — отправка подтверждения выполнения (текст, фото, видео);\n"
+    "• Активности — перечень активностей, их стоимость и сувениры;\n"
+    "• Мои результаты — история выполненных активностей и заявок;\n"
+    "• Прислать результат — фиксация выполнения задания (текст, фото, видео, документ);\n"
     "• Задать вопрос — обращение к организаторам;\n"
-    "• Сувениры / Аукцион — перечень позиций для розыгрыша/обмена."
+    "• Сувениры / Аукцион — банк сувениров и участие в торгах;\n"
+    "• Мой профиль — ваши ФИО / ник для организаторов."
 )
 
 
@@ -61,7 +86,38 @@ def example_quiz_module(data: dict[str, Any], user: dict[str, Any], msg: dict[st
 
 
 register_module(handle_eco)
+register_module(handle_builtin)
+register_module(handle_auction)
 register_module(example_quiz_module)
+
+
+def _activities_keyboard(data: dict[str, Any]) -> dict[str, Any]:
+    buttons: list[Any] = [m.title for m in MODULES]
+    for item in enabled_builtins(data):
+        buttons.append((item["title"], "primary", {"builtin_start": item["id"]}))
+    rows: list[list[Any]] = []
+    # Максимум 8 строк под активности, чтобы оставить 2 строки под навигацию (лимит ВК — 10 строк).
+    for i in range(0, min(len(buttons), 16), 2):
+        rows.append(buttons[i : i + 2])
+    rows.append(["Прислать результат", "Сувениры / Аукцион"])
+    rows.append(["Меню"])
+    return make_keyboard(rows)
+
+
+def _prompt_identification(data: dict[str, Any], user: dict[str, Any], peer_id: int, prefix: str = "") -> None:
+    vk_name = user.get("vk_name") or user["name"]
+    set_user_state(data, user["user_id"], "waiting_identification", draft={})
+    prompt = (
+        f"Идентификация участника: сейчас вы записаны как «{user['name']}».\n"
+        "Чтобы организаторы могли точно привязать результаты и сувениры, "
+        "подтвердите имя из ВК кнопкой ниже или напишите ваши ФИО / ник:"
+    )
+    body = f"{prefix}\n\n{prompt}".strip() if prefix else prompt
+    kb = make_keyboard([
+        [(f"Оставить: {vk_name}", "positive", {"confirm_identity": True})],
+        ["Меню"],
+    ])
+    send_message(peer_id, body, keyboard=kb)
 
 
 def handle_message(data: dict, msg: dict) -> None:
@@ -89,11 +145,16 @@ def route_message(data: dict, msg: dict) -> None:
     from_id = msg["from_id"]
     text = msg.get("text", "").strip()
     attachments = msg.get("attachments", [])
+    payload = parse_payload(msg.get("payload"))
 
     if text.casefold() in ("начало", "начать", "/start", "привет"):
-        pause_eco(ensure_user(data, from_id))
-        set_user_state(data, from_id, None, draft={})
-        send_message(peer_id, ABOUT_TEXT)
+        user = ensure_user(data, from_id)
+        pause_eco(user)
+        if not user.get("identified"):
+            _prompt_identification(data, user, peer_id, ABOUT_TEXT)
+        else:
+            set_user_state(data, from_id, None, draft={})
+            send_message(peer_id, ABOUT_TEXT)
         return
 
     user = ensure_user(data, from_id)
@@ -105,12 +166,39 @@ def route_message(data: dict, msg: dict) -> None:
         send_message(peer_id, "Выберите раздел в меню.")
         return
 
-    if handle_admin_command(data, peer_id, from_id, text):
+    if handle_admin_command(data, peer_id, from_id, text, msg=msg):
         return
 
     if any(text == b["action"]["label"] for row in MAIN_KEYBOARD["buttons"] for b in row) and user["state"]:
         pause_eco(user)
         set_user_state(data, from_id, None, draft={})
+
+    if payload.get("edit_identity") or text == "Изменить ФИО / ник":
+        pause_eco(user)
+        _prompt_identification(data, user, peer_id)
+        return
+
+    if user["state"] == "waiting_identification":
+        vk_name = user.get("vk_name") or user["name"]
+        if payload.get("confirm_identity") or text.startswith("Оставить:"):
+            set_user_identity(data, from_id, vk_name)
+            set_user_state(data, from_id, None, draft={})
+            send_message(peer_id, f"Идентификация подтверждена! Вы записаны как «{vk_name}».")
+            return
+        if len(text) < 2 or len(text) > 80:
+            send_message(
+                peer_id,
+                "Укажите ФИО или ник длиной от 2 до 80 символов, либо нажмите «Меню».",
+                keyboard=make_keyboard([
+                    [(f"Оставить: {vk_name}", "positive", {"confirm_identity": True})],
+                    ["Меню"],
+                ]),
+            )
+            return
+        set_user_identity(data, from_id, text)
+        set_user_state(data, from_id, None, draft={})
+        send_message(peer_id, f"Готово! Организаторы будут видеть вас как «{text}» (VK ID {from_id}).")
+        return
 
     for handler in MODULE_HANDLERS:
         if handler(data, user, msg):
@@ -131,8 +219,9 @@ def route_message(data: dict, msg: dict) -> None:
         if activity is None:
             send_message(peer_id, "Задание снято. Нажми «Прислать результат», чтобы обновить список.")
             return
-        if name == COURSE and course_claimed(data, from_id):
-            send_message(peer_id, "Заявка на курс уже принята или ожидает проверки. Выбери другое задание.")
+        allowed, reason = can_submit_activity(data, from_id, activity)
+        if not allowed:
+            send_message(peer_id, reason)
             return
         draft = {"activity": name, "cost": activity["cost"]}
         set_user_state(data, from_id, "waiting_submission_proof", draft=draft)
@@ -160,6 +249,15 @@ def route_message(data: dict, msg: dict) -> None:
         data["submissions"].append(submission)
         set_user_state(data, from_id, None, draft={})
         send_message(peer_id, f"Результат отправлен на проверку! Номер заявки: #{submission['id']}.")
+        notify_admins(
+            f"Новая заявка #{submission['id']} от {user_admin_ref(from_id, user['name'])}\n"
+            f"Задание: «{submission['activity']}» ({submission['cost']} коинов)\n"
+            f"Комментарий: {submission['comment'] or '—'}\n"
+            f"Вложений: {submission['attachments_count']}\n\n"
+            f"Посмотреть: /proof {submission['id']}\n"
+            f"Принять: /review {submission['id']} принято\n"
+            f"Отклонить: /review {submission['id']} не_принято <причина>",
+        )
         return
 
     if user["state"] == "waiting_question":
@@ -168,35 +266,61 @@ def route_message(data: dict, msg: dict) -> None:
             "user_id": from_id,
             "user_name": user["name"],
             "text": text,
+            "status": "открыт",
+            "answer": "",
+            "event": data.get("event_number", 1),
         }
         data["questions"].append(question_item)
         set_user_state(data, from_id, None, draft={})
-        send_message(peer_id, "Ваш вопрос отправлен организаторам.")
+        send_message(peer_id, f"Ваш вопрос #{question_item['id']} отправлен организаторам.")
+        notify_admins(
+            f"Новый вопрос #{question_item['id']} от {user_admin_ref(from_id, user['name'])}:\n"
+            f"{text}\n\nОтветить: /answer {question_item['id']} <текст ответа>",
+        )
         return
 
-    if text == "Мой баланс":
+    if text in ("Мой баланс", "Мой баланс ДОБРО.Коинов"):
         send_message(peer_id, f"{user['name']}, ваш баланс: {user['balance']} ДОБРО.Коинов.")
 
-    elif text == "Активности":
-        lines = ["Выберите модуль Ростика:"]
+    elif text in ("Активности", "Список активностей"):
+        lines = ["Интерактивные модули Ростика:"]
         for module in MODULES:
-            lines.append(f"• {module.title} — до {module.maximum} коинов")
+            lines.append(f"• {module.title} — до {module.maximum} коинов (1 раз за мероприятие)")
+
+        builtins = enabled_builtins(data)
+        if builtins:
+            lines.append("\nВстроенные активности организатора:")
+            for item in builtins:
+                label = KIND_LABELS.get(item["kind"], item["kind"])
+                reward_str = (
+                    f"до {builtin_max_coins(item)} коинов"
+                    if item["kind"] == "quiz"
+                    else f"{item['reward']} коинов"
+                )
+                lines.append(f"• [{label}] {item['title']} — {reward_str} ({builtin_limit_label(item)})")
+
         if data["activities"]:
-            lines.append("Задания организатора (раздел «Прислать результат»):")
+            lines.append("\nЗадания организатора (раздел «Прислать результат»):")
             for i, act in enumerate(data["activities"], 1):
-                lines.append(f"{i}. {act['name']} — {act['cost']} коинов")
-        send_message(peer_id, "\n".join(lines), keyboard([[m.title] for m in MODULES] + [["Меню"]]))
+                lines.append(f"{i}. {act['name']} — {act['cost']} коинов ({activity_limit_label(act)})")
+
+        if data["souvenirs"]:
+            lines.append("\nБанк сувениров для аукциона:")
+            for i, item in enumerate(data["souvenirs"], 1):
+                lines.append(f"{i}. {item['title']} — от {item['cost']} коинов")
+
+        send_message(peer_id, "\n".join(lines), keyboard=_activities_keyboard(data))
 
     elif text == "Мои результаты":
         send_message(peer_id, result_history(data, user))
 
-    elif text == "Прислать результат":
+    elif text in ("Прислать результат", "Фиксация результатов", "Фиксации результатов"):
         if not data["activities"]:
             send_message(peer_id, "Список активностей пока пуст.")
         else:
             lines = ["Выберите номер выполненной активности:"]
             for i, act in enumerate(data["activities"], 1):
-                lines.append(f"{i}. {act['name']} ({act['cost']} коинов)")
+                lines.append(f"{i}. {act['name']} ({act['cost']} коинов, {activity_limit_label(act)})")
             set_user_state(data, from_id, "waiting_submission_activity", draft={"names": [a["name"] for a in data["activities"]]})
             send_message(peer_id, "\n".join(lines))
 
@@ -205,13 +329,22 @@ def route_message(data: dict, msg: dict) -> None:
         send_message(peer_id, "Напишите ваш вопрос организаторам (или «Отмена»).")
 
     elif text == "Сувениры / Аукцион":
-        if not data["souvenirs"]:
-            send_message(peer_id, "Банк сувениров пока не заполнен. Обмен проходит в формате аукциона.")
-        else:
-            lines = ["Банк сувениров (обмен в формате аукциона):"]
-            for i, item in enumerate(data["souvenirs"], 1):
-                lines.append(f"{i}. {item['title']} — от {item['cost']} коинов")
-            send_message(peer_id, "\n".join(lines))
+        show_souvenirs_and_auction(data, user, peer_id)
+
+    elif text == "Мой профиль":
+        status = "подтверждена" if user.get("identified") else "не подтверждена"
+        send_message(
+            peer_id,
+            f"Ваш профиль участника:\n"
+            f"• Имя / ФИО: {user['name']}\n"
+            f"• Идентификация: {status}\n"
+            f"• VK ID: {from_id}\n"
+            f"• Баланс: {user['balance']} ДОБРО.Коинов",
+            keyboard=make_keyboard([
+                [("Изменить ФИО / ник", "primary", {"edit_identity": True})],
+                ["Меню"],
+            ]),
+        )
 
     else:
         send_message(peer_id, "Используйте кнопки внизу экрана для навигации.")

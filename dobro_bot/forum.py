@@ -1,15 +1,17 @@
 """Каталог форума «Сурские ласточки» 2026 и правила подачи результатов."""
 
+from typing import Any, Optional
+
 ACTIVITIES = (
-    ("Заявка на меру поддержки на ДОБРО.РФ", 20, "Прикрепи скриншот поданной заявки."),
-    ("Активное участие на лекции", 50, "Укажи лекцию и свой вопрос или предложение спикеру."),
-    ("Мем про форум", 30, "Пришли свой мем про форум."),
-    ("Онлайн-курс на ДОБРО.РФ", 100, "Пришли электронный сертификат. Дата прохождения должна совпадать с датами форума. Засчитывается один раз за форум."),
-    ("Пост о форуме во ВКонтакте", 200, "Пришли ссылку на пост с хештегами #СурскиеЛасточки2026 #Молодежь58 #ТвойПолетУспеха."),
-    ("Статья в ДОБРО.МЕДИА", 300, "Пришли ссылку на статью о добром деле или форуме на ДОБРО.РФ."),
-    ("Видео о форуме", 500, "Пришли видео, клип или ссылку на ролик о форуме."),
-    ("Конкурс молодёжных проектов «Копилка идей»", 1000, "Пришли подтверждение участия в региональном конкурсе."),
-    ("Гонка героев", 1500, "Пришли подтверждение участия в гонке."),
+    ("Заявка на меру поддержки на ДОБРО.РФ", 20, "Прикрепи скриншот поданной заявки.", None),
+    ("Активное участие на лекции", 50, "Укажи лекцию и свой вопрос или предложение спикеру.", None),
+    ("Мем про форум", 30, "Пришли свой мем про форум.", None),
+    ("Онлайн-курс на ДОБРО.РФ", 100, "Пришли электронный сертификат. Дата прохождения должна совпадать с датами форума. Засчитывается один раз за форум.", 1),
+    ("Пост о форуме во ВКонтакте", 200, "Пришли ссылку на пост с хештегами #СурскиеЛасточки2026 #Молодежь58 #ТвойПолетУспеха.", None),
+    ("Статья в ДОБРО.МЕДИА", 300, "Пришли ссылку на статью о добром деле или форуме на ДОБРО.РФ.", None),
+    ("Видео о форуме", 500, "Пришли видео, клип или ссылку на ролик о форуме.", None),
+    ("Конкурс молодёжных проектов «Копилка идей»", 1000, "Пришли подтверждение участия в региональном конкурсе.", None),
+    ("Гонка героев", 1500, "Пришли подтверждение участия в гонке.", None),
 )
 COURSE = "Онлайн-курс на ДОБРО.РФ"
 
@@ -27,18 +29,63 @@ SOUVENIRS = (
 
 def add_catalog(data):
     activities = data["activities"]
-    for name, cost, instructions in ACTIVITIES:
+    for name, cost, instructions, max_per_event in ACTIVITIES:
         if not any(a["name"] == name for a in activities):
-            activities.append({"name": name, "cost": cost, "instructions": instructions})
+            activities.append({
+                "name": name,
+                "cost": cost,
+                "instructions": instructions,
+                "max_per_event": max_per_event,
+            })
     for title, cost in SOUVENIRS:
         if not any(s["title"] == title for s in data["souvenirs"]):
             data["souvenirs"].append({"title": title, "cost": cost})
 
 
-def course_claimed(data, uid):
+def activity_limit(activity: dict[str, Any]) -> Optional[int]:
+    if "max_per_event" in activity:
+        val = activity["max_per_event"]
+        return int(val) if val and int(val) > 0 else None
+    if activity.get("name") == COURSE:
+        return 1
+    return None
+
+
+def activity_limit_label(activity: dict[str, Any]) -> str:
+    limit = activity_limit(activity)
+    if limit is None:
+        return "можно выполнять несколько раз"
+    if limit == 1:
+        return "1 раз за мероприятие"
+    return f"до {limit} раз за мероприятие"
+
+
+def activity_attempts_used(data: dict[str, Any], uid: int, activity_name: str) -> int:
     event = data.get("event_number", 1)
-    return any(s["user_id"] == uid and s["activity"] == COURSE and s.get("event", 1) == event
-               and s["status"] in ("на проверке", "принято") for s in data["submissions"])
+    return sum(
+        1
+        for s in data["submissions"]
+        if s["user_id"] == uid
+        and s["activity"] == activity_name
+        and s.get("event", 1) == event
+        and s["status"] in ("на проверке", "принято")
+    )
+
+
+def can_submit_activity(data: dict[str, Any], uid: int, activity: dict[str, Any]) -> tuple[bool, str]:
+    limit = activity_limit(activity)
+    if limit is None:
+        return True, ""
+    used = activity_attempts_used(data, uid, activity["name"])
+    if used >= limit:
+        if limit == 1:
+            return False, f"Задание «{activity['name']}» можно выполнить только 1 раз за мероприятие (заявка уже принята или на проверке)."
+        return False, f"По заданию «{activity['name']}» достигнут лимит ({limit} раз за мероприятие)."
+    return True, ""
+
+
+def course_claimed(data, uid):
+    return activity_attempts_used(data, uid, COURSE) >= 1
 
 
 def proof_attachments(items):

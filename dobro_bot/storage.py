@@ -22,6 +22,17 @@ def load_data() -> dict[str, Any]:
     data.setdefault("souvenirs", [])
     data.setdefault("submissions", [])
     data.setdefault("questions", [])
+    data.setdefault("builtin_activities", [])
+    data.setdefault("auction", None)
+    data.setdefault("auction_history", [])
+    if "next_builtin_id" not in data:
+        max_bid = max((b.get("id", 0) for b in data["builtin_activities"]), default=0)
+        data["next_builtin_id"] = max_bid + 1
+    if "next_lot_id" not in data:
+        max_lid = max((h.get("id", 0) for h in data["auction_history"]), default=0)
+        if data["auction"]:
+            max_lid = max(max_lid, data["auction"].get("id", 0))
+        data["next_lot_id"] = max_lid + 1
     if new_file:
         add_catalog(data)
     return data
@@ -46,9 +57,12 @@ def save_data(data: dict[str, Any]) -> None:
 def ensure_user(data: dict[str, Any], user_id: int) -> dict[str, Any]:
     uid = str(user_id)
     if uid not in data["users"]:
+        vk_name = get_vk_user_name(user_id)
         data["users"][uid] = {
             "user_id": user_id,
-            "name": get_vk_user_name(user_id),
+            "name": vk_name,
+            "vk_name": vk_name,
+            "identified": False,
             "balance": 0,
             "completed": [],
             "state": None,
@@ -60,11 +74,25 @@ def ensure_user(data: dict[str, Any], user_id: int) -> dict[str, Any]:
         user.setdefault("user_id", user_id)
         if "name" not in user:
             user["name"] = get_vk_user_name(user_id)
+        user.setdefault("vk_name", user["name"])
+        user.setdefault("identified", False)
         user.setdefault("balance", 0)
         user.setdefault("completed", [])
         user.setdefault("state", None)
         user.setdefault("draft", {})
     return data["users"][uid]
+
+
+def user_admin_ref(user_id: int, name: str) -> str:
+    return f"{name} (ID {user_id}, https://vk.com/id{user_id})"
+
+
+def set_user_identity(data: dict[str, Any], user_id: int, display_name: str) -> dict[str, Any]:
+    user = ensure_user(data, user_id)
+    user["name"] = display_name.strip()
+    user["identified"] = True
+    save_data(data)
+    return user
 
 
 def set_user_state(
@@ -127,8 +155,11 @@ def result_history(data, user):
     for item in user.get("completed", []):
         event = f"Мероприятие {item['event']} · " if item.get("event") else ""
         points = f"{item['coins']} из {item['maximum']} баллов, " if "maximum" in item else ""
-        lines.append(f"• {event}{item['activity']} ({points}+{item['coins']} коинов, {item.get('status', 'выполнено')})")
+        coins_val = item["coins"]
+        coins_str = f"+{coins_val}" if coins_val >= 0 else str(coins_val)
+        lines.append(f"• {event}{item['activity']} ({points}{coins_str} коинов, {item.get('status', 'выполнено')})")
     for sub in data["submissions"]:
         if sub["user_id"] == user["user_id"] and sub["status"] != "принято":
-            lines.append(f"• Заявка #{sub['id']} «{sub['activity']}» — {sub['status']}")
+            note = f" — комментарий: {sub['review_comment']}" if sub.get("review_comment") else ""
+            lines.append(f"• Заявка #{sub['id']} «{sub['activity']}» — {sub['status']}{note}")
     return "\n".join(["Результаты участника:", *lines]) if lines else "Результатов пока нет."
