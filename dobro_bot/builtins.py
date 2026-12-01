@@ -144,13 +144,14 @@ def handle_builtin_wizard(data: dict[str, Any], user: dict[str, Any], msg: dict[
     label = KIND_LABELS.get(kind, "Активность")
 
     if state == "admin_builtin_title":
-        if not text:
+        clean_title = " ".join(text.split())
+        if not clean_title:
             send_message(peer_id, "Введите непустое название или «Отмена».", keyboard=make_keyboard([["Отмена"]]))
             return True
-        if text.casefold() in _reserved_titles(data):
+        if clean_title.casefold() in _reserved_titles(data):
             send_message(peer_id, "Такое название уже занято. Введите другое название.", keyboard=make_keyboard([["Отмена"]]))
             return True
-        draft["title"] = text
+        draft["title"] = clean_title
         set_user_state(data, from_id, "admin_builtin_meta", draft=draft)
         if kind == "quiz":
             hint = (
@@ -237,11 +238,13 @@ def handle_builtin_wizard(data: dict[str, Any], user: dict[str, Any], msg: dict[
             data["builtin_activities"].append(record)
             set_user_state(data, from_id, None, draft={})
             count_word = f"заданий: {len(record['tasks'])}" if kind == "photocross" else f"вопросов: {len(record['questions'])}"
+            from .admin import ADMIN_KEYBOARD
             send_message(
                 peer_id,
                 f"Создана встроенная активность #{bid} [{label}]: «{record['title']}».\n"
                 f"Количество {count_word}, награда: до {builtin_max_coins(record)} коинов ({builtin_limit_label(record)}).\n"
                 "Активность уже доступна участникам в разделе «Активности».",
+                keyboard=ADMIN_KEYBOARD,
             )
             return True
 

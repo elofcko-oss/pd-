@@ -19,10 +19,25 @@ def now_iso() -> str:
 
 
 def load_data() -> dict[str, Any]:
-    new_file = not Path(DATA_FILE).exists()
+    path = Path(DATA_FILE)
+    new_file = not path.exists()
     if not new_file:
-        with open(DATA_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError) as error:
+            bak_path = path.with_name(path.name + ".bak")
+            if bak_path.exists():
+                logging.error(
+                    "Файл данных %s повреждён (%s). Восстанавливаем данные из резервной копии %s.",
+                    path,
+                    error,
+                    bak_path,
+                )
+                with open(bak_path, "r", encoding="utf-8") as bf:
+                    data = json.load(bf)
+            else:
+                raise
     else:
         data = {}
 

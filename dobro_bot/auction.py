@@ -86,6 +86,8 @@ def place_bid(data: dict[str, Any], user: dict[str, Any], peer_id: int, amount: 
 
     needed = min_next_bid(lot)
     if amount < 0 or amount < needed:
+        if is_dm:
+            set_user_state(data, uid, None, draft={})
         send_message(
             peer_id,
             f"Ставка должна быть не меньше {needed} ДОБРО.Коинов (текущая: {lot['current_bid']}, шаг: {lot['min_step']}).",
@@ -153,6 +155,7 @@ def start_auction(
             peer_id,
             f"Уже идёт аукцион по лоту #{lot['id']} «{lot['title']}». "
             "Завершите его (/auction_finish) или отмените (/auction_cancel).",
+            keyboard=None,
         )
         return False
 
@@ -193,6 +196,7 @@ def start_auction(
         f"Аукцион по лоту #{lot_id} «{title}» запущен!\n"
         f"Стартовая цена: {start_price} коинов, шаг: {min_step}. Уведомлено участников: {notified}.\n"
         "Управление: /auction_status, /auction_finish, /auction_cancel",
+        keyboard=None,
     )
     return True
 
@@ -200,7 +204,7 @@ def start_auction(
 def finish_auction(data: dict[str, Any], peer_id: int) -> None:
     lot = data.get("auction")
     if not lot or lot.get("status") != "active":
-        send_message(peer_id, "Активного аукциона сейчас нет.")
+        send_message(peer_id, "Активного аукциона сейчас нет.", keyboard=None)
         return
 
     leader_id = lot.get("leader_id")
@@ -210,7 +214,7 @@ def finish_auction(data: dict[str, Any], peer_id: int) -> None:
         data.setdefault("auction_history", []).append(lot)
         data["auction"] = None
         save_data(data)
-        send_message(peer_id, f"Аукцион по лоту #{lot['id']} «{lot['title']}» завершён без ставок.")
+        send_message(peer_id, f"Аукцион по лоту #{lot['id']} «{lot['title']}» завершён без ставок.", keyboard=None)
         return
 
     leader = ensure_user(data, leader_id)
@@ -221,6 +225,7 @@ def finish_auction(data: dict[str, Any], peer_id: int) -> None:
             f"Не удалось завершить лот автоматически: у лидера {user_admin_ref(leader_id, leader['name'])} "
             f"баланс ({leader['balance']}) меньше ставки ({winning_bid}). "
             "Проверьте баланс (/results) или отмените лот (/auction_cancel).",
+            keyboard=None,
         )
         return
 
@@ -239,20 +244,31 @@ def finish_auction(data: dict[str, Any], peer_id: int) -> None:
     data["auction"] = None
     save_data(data)
 
+    if leader.get("state") == "waiting_auction_bid":
+        set_user_state(data, leader_id, None, draft={})
+        leader_kb = MAIN_KEYBOARD
+    else:
+        leader_kb = MAIN_KEYBOARD if not leader.get("state") else None
     send_message(
         leader_id,
         f"Поздравляем! Вы выиграли аукцион по лоту «{lot['title']}» за {winning_bid} ДОБРО.Коинов!\n"
         f"Списано {winning_bid} коинов. Ваш остаток: {leader['balance']} ДОБРО.Коинов.\n"
         "Обратитесь к организаторам для получения сувенира.",
-        keyboard=MAIN_KEYBOARD,
+        keyboard=leader_kb,
     )
 
     other_bidders = {b["user_id"] for b in lot.get("bids", []) if b["user_id"] != leader_id}
     for uid in other_bidders:
+        u = data["users"].get(str(uid), {})
+        if u.get("state") == "waiting_auction_bid":
+            set_user_state(data, uid, None, draft={})
+            ukb = MAIN_KEYBOARD
+        else:
+            ukb = MAIN_KEYBOARD if not u.get("state") else None
         send_message(
             uid,
             f"Аукцион по лоту «{lot['title']}» завершён. Победитель: {leader['name']} ({winning_bid} коинов).",
-            keyboard=MAIN_KEYBOARD,
+            keyboard=ukb,
         )
 
     send_message(
@@ -260,6 +276,7 @@ def finish_auction(data: dict[str, Any], peer_id: int) -> None:
         f"Лот #{lot['id']} «{lot['title']}» завершён!\n"
         f"Победитель: {user_admin_ref(leader_id, leader['name'])}\n"
         f"Выигрышная ставка: {winning_bid} коинов (списано автоматически, остаток: {leader['balance']}).",
+        keyboard=None,
     )
 
 
@@ -267,7 +284,7 @@ def cancel_auction(data: dict[str, Any], peer_id: Optional[int], reason: str = "
     lot = data.get("auction")
     if not lot or lot.get("status") != "active":
         if peer_id is not None:
-            send_message(peer_id, "Активного аукциона сейчас нет.")
+            send_message(peer_id, "Активного аукциона сейчас нет.", keyboard=None)
         return False
 
     lot["status"] = reason
@@ -278,14 +295,20 @@ def cancel_auction(data: dict[str, Any], peer_id: Optional[int], reason: str = "
 
     bidders = {b["user_id"] for b in lot.get("bids", [])}
     for uid in bidders:
+        u = data["users"].get(str(uid), {})
+        if u.get("state") == "waiting_auction_bid":
+            set_user_state(data, uid, None, draft={})
+            ukb = MAIN_KEYBOARD
+        else:
+            ukb = MAIN_KEYBOARD if not u.get("state") else None
         send_message(
             uid,
             f"Аукцион по лоту «{lot['title']}» закрыт ({reason}). ДОБРО.Коины не списывались.",
-            keyboard=MAIN_KEYBOARD,
+            keyboard=ukb,
         )
 
     if peer_id is not None:
-        send_message(peer_id, f"Аукцион по лоту #{lot['id']} «{lot['title']}» отменён ({reason}).")
+        send_message(peer_id, f"Аукцион по лоту #{lot['id']} «{lot['title']}» отменён ({reason}).", keyboard=None)
     return True
 
 
@@ -350,6 +373,8 @@ def handle_auction(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
             pause_eco(user)
         lot = data.get("auction")
         if not lot or lot.get("status") != "active" or payload.get("lot_id") != lot["id"]:
+            if peer_id == from_id:
+                set_user_state(data, from_id, None, draft={})
             send_message(
                 peer_id,
                 "Этот лот уже завершён. Откройте «Сувениры / Аукцион» для актуального статуса.",
@@ -367,9 +392,11 @@ def handle_auction(data: dict[str, Any], user: dict[str, Any], msg: dict[str, An
         pause_eco(user)
         lot = data.get("auction")
         if not lot or lot.get("status") != "active":
+            set_user_state(data, from_id, None, draft={})
             send_message(peer_id, "Сейчас нет активного аукциона.", keyboard=MAIN_KEYBOARD)
             return True
         if payload.get("lot_id") and payload["lot_id"] != lot["id"]:
+            set_user_state(data, from_id, None, draft={})
             send_message(peer_id, "Этот лот уже завершён. Откройте «Сувениры / Аукцион».", keyboard=MAIN_KEYBOARD)
             return True
         nxt = min_next_bid(lot)
