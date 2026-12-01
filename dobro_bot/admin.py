@@ -64,6 +64,15 @@ ADMIN_KEYBOARD = make_keyboard([
 ])
 
 
+def _reply_admin(
+    peer_id: int,
+    text: str,
+    *,
+    attachments: Optional[list[str]] = None,
+) -> None:
+    send_message(peer_id, text, keyboard=ADMIN_KEYBOARD, attachments=attachments)
+
+
 def _parse_limit(raw: str) -> Optional[int]:
     val = raw.strip().casefold()
     if val in ("", "0", "много", "безлимит", "неограниченно", "repeat", "unlimited"):
@@ -97,11 +106,11 @@ def _apply_review(
 ) -> None:
     sub = next((s for s in data["submissions"] if s["id"] == sub_id), None)
     if not sub:
-        send_message(peer_id, f"Заявка #{sub_id} не найдена.")
+        _reply_admin(peer_id, f"Заявка #{sub_id} не найдена.")
         return
 
     if sub["status"] != "на проверке":
-        send_message(peer_id, f"Заявка #{sub_id} уже обработана ({sub['status']}).")
+        _reply_admin(peer_id, f"Заявка #{sub_id} уже обработана ({sub['status']}).")
         return
 
     if review_comment:
@@ -117,21 +126,23 @@ def _apply_review(
         sub["status"] = "принято"
         record_activity_result(data, sub["user_id"], sub["activity"], coins=reward, status="принято")
         log_admin_action(data, admin_id, "review_accept", f"sub #{sub_id} user={sub['user_id']} +{reward}")
-        send_message(peer_id, f"Заявка #{sub_id} принята. Начислено {reward} коинов.")
+        _reply_admin(peer_id, f"Заявка #{sub_id} принята. Начислено {reward} коинов.")
         note = f"\nКомментарий организатора: {review_comment}" if review_comment else ""
         send_message(
             sub["user_id"],
             f"Ваша заявка #{sub_id} по активности «{sub['activity']}» принята! Начислено {reward} ДОБРО.Коинов.{note}",
+            keyboard=None,
         )
     else:
         sub["status"] = "не принято"
         log_admin_action(data, admin_id, "review_reject", f"sub #{sub_id} user={sub['user_id']} {review_comment}".strip())
         save_data(data)
-        send_message(peer_id, f"Заявка #{sub_id} отмечена как «не принято».")
+        _reply_admin(peer_id, f"Заявка #{sub_id} отмечена как «не принято».")
         note = f"\nПричина: {review_comment}" if review_comment else ""
         send_message(
             sub["user_id"],
             f"Ваша заявка #{sub_id} по активности «{sub['activity']}» не принята организатором.{note}",
+            keyboard=None,
         )
 
 
@@ -144,7 +155,7 @@ def _apply_answer(
 ) -> None:
     question = next((q for q in data["questions"] if q["id"] == q_id), None)
     if not question:
-        send_message(peer_id, f"Вопрос #{q_id} не найден.")
+        _reply_admin(peer_id, f"Вопрос #{q_id} не найден.")
         return
     question["status"] = "отвечен"
     question["answer"] = answer_text
@@ -155,8 +166,9 @@ def _apply_answer(
     send_message(
         question["user_id"],
         f"Ответ организатора на ваш вопрос #{q_id}:\n«{question['text']}»\n\n{answer_text}",
+        keyboard=None,
     )
-    send_message(
+    _reply_admin(
         peer_id,
         f"Ответ на вопрос #{q_id} отправлен участнику {question['user_name']} (ID {question['user_id']}).",
     )
@@ -184,10 +196,10 @@ def handle_admin_command(
                 return True
             sub = next((s for s in data["submissions"] if s["id"] == sub_id), None)
             if not sub:
-                send_message(peer_id, f"Заявка #{sub_id} не найдена.")
+                _reply_admin(peer_id, f"Заявка #{sub_id} не найдена.")
                 return True
             if sub["status"] != "на проверке":
-                send_message(peer_id, f"Заявка #{sub_id} уже обработана ({sub['status']}).")
+                _reply_admin(peer_id, f"Заявка #{sub_id} уже обработана ({sub['status']}).")
                 return True
             set_user_state(data, from_id, "admin_reject_reason", draft={"sub_id": sub_id})
             send_message(
@@ -205,7 +217,7 @@ def handle_admin_command(
                 return True
             question = next((q for q in data["questions"] if q["id"] == q_id), None)
             if not question:
-                send_message(peer_id, f"Вопрос #{q_id} не найден.")
+                _reply_admin(peer_id, f"Вопрос #{q_id} не найден.")
                 return True
             set_user_state(data, from_id, "admin_answer_question", draft={"q_id": q_id})
             send_message(
@@ -246,7 +258,7 @@ def handle_admin_command(
     cmd = parts[0].lower()
 
     if peer_id != from_id:
-        send_message(peer_id, "Команды организатора доступны в личных сообщениях сообщества.")
+        send_message(peer_id, "Команды организатора доступны в личных сообщениях сообщества.", keyboard=None)
         return True
 
     if (user.get("state") or "").startswith("admin_"):
@@ -265,14 +277,14 @@ def handle_admin_command(
         add_catalog(data)
         log_admin_action(data, from_id, "forum_catalog")
         save_data(data)
-        send_message(peer_id, "Каталог форума добавлен.")
+        _reply_admin(peer_id, "Каталог форума добавлен.")
         return True
 
     if cmd == "/backup":
         snap = create_snapshot(data, f"manual_event{data.get('event_number', 1)}")
         log_admin_action(data, from_id, "backup", snap.name)
         save_data(data)
-        send_message(peer_id, f"Резервная копия данных создана: {snap.name}")
+        _reply_admin(peer_id, f"Резервная копия данных создана: {snap.name}")
         return True
 
     if cmd == "/export":
@@ -284,14 +296,14 @@ def handle_admin_command(
             out_path = export_submissions_csv(data)
             summary = f"Отчёт по заявкам (всего записей: {len(data['submissions'])})."
         else:
-            send_message(peer_id, "Формат: /export или /export submissions")
+            _reply_admin(peer_id, "Формат: /export или /export submissions")
             return True
         log_admin_action(data, from_id, "export", f"{kind} -> {out_path.name}")
         doc_ref = upload_doc_to_vk(peer_id, out_path, out_path.name)
         if doc_ref:
-            send_message(peer_id, summary, attachments=[doc_ref])
+            _reply_admin(peer_id, summary, attachments=[doc_ref])
         else:
-            send_message(peer_id, f"{summary}\nФайл сохранён на сервере: {out_path}")
+            _reply_admin(peer_id, f"{summary}\nФайл сохранён на сервере: {out_path}")
         return True
 
     if cmd == "/audit":
@@ -300,17 +312,17 @@ def handle_admin_command(
             try:
                 limit = max(1, min(50, int(parts[1])))
             except ValueError:
-                send_message(peer_id, "Формат: /audit [количество]")
+                _reply_admin(peer_id, "Формат: /audit [количество]")
                 return True
         entries = data.get("audit_log", [])
         if not entries:
-            send_message(peer_id, "Журнал действий организаторов пока пуст.")
+            _reply_admin(peer_id, "Журнал действий организаторов пока пуст.")
             return True
         lines = [f"Последние действия организаторов ({min(limit, len(entries))} из {len(entries)}):"]
         for e in entries[-limit:]:
             det = f" — {e['details']}" if e.get("details") else ""
             lines.append(f"• [{e['at']}] ID {e['admin_id']}: {e['action']}{det}")
-        send_message(peer_id, "\n".join(lines))
+        _reply_admin(peer_id, "\n".join(lines))
         return True
 
     if cmd == "/clear_catalog":
@@ -320,13 +332,13 @@ def handle_admin_command(
             data["souvenirs"] = []
             log_admin_action(data, from_id, "clear_catalog", f"backup={snap.name}")
             save_data(data)
-            send_message(
+            _reply_admin(
                 peer_id,
                 f"Каталог заданий и сувениров очищен. Резервная копия: {snap.name}.\n"
                 "Можно наполнять программу для нового мероприятия.",
             )
         else:
-            send_message(
+            _reply_admin(
                 peer_id,
                 "Это удалит все задания организатора и сувениры из списка (предварительно сохранив бэкап).\n"
                 "Для подтверждения введите: /clear_catalog confirm",
@@ -335,18 +347,18 @@ def handle_admin_command(
 
     if cmd == "/results":
         if len(parts) != 2 or not parts[1].isdigit():
-            send_message(peer_id, "Формат: /results <vk_id>")
+            _reply_admin(peer_id, "Формат: /results <vk_id>")
             return True
         target = data["users"].get(parts[1])
         if target:
             target = ensure_user(data, int(parts[1]))
-            send_message(
+            _reply_admin(
                 peer_id,
                 f"{user_admin_ref(target['user_id'], target['name'])}, баланс {target['balance']}.\n"
                 + result_history(data, target),
             )
         else:
-            send_message(peer_id, "Участник с таким VK ID пока не зарегистрирован.")
+            _reply_admin(peer_id, "Участник с таким VK ID пока не зарегистрирован.")
         return True
 
     if cmd == "/top":
@@ -355,21 +367,21 @@ def handle_admin_command(
             try:
                 limit = max(1, min(100, int(parts[1])))
             except ValueError:
-                send_message(peer_id, "Формат: /top [количество]")
+                _reply_admin(peer_id, "Формат: /top [количество]")
                 return True
         elif len(parts) > 2:
-            send_message(peer_id, "Формат: /top [количество]")
+            _reply_admin(peer_id, "Формат: /top [количество]")
             return True
-        send_message(peer_id, format_leaderboard(data, limit=limit))
+        _reply_admin(peer_id, format_leaderboard(data, limit=limit))
         return True
 
     if cmd == "/broadcast":
         if len(parts) < 2:
-            send_message(peer_id, "Формат: /broadcast <текст объявления>")
+            _reply_admin(peer_id, "Формат: /broadcast <текст объявления>")
             return True
         body = text.split(None, 1)[1].strip()
         if not body:
-            send_message(peer_id, "Формат: /broadcast <текст объявления>")
+            _reply_admin(peer_id, "Формат: /broadcast <текст объявления>")
             return True
         sent = 0
         for u in data["users"].values():
@@ -378,12 +390,12 @@ def handle_admin_command(
                 send_message(uid, f"Объявление от организаторов:\n{body}", keyboard=None)
                 sent += 1
         log_admin_action(data, from_id, "broadcast", f"recipients={sent}")
-        send_message(peer_id, f"Объявление поставлено в отправку участникам: {sent}.")
+        _reply_admin(peer_id, f"Объявление поставлено в отправку участникам: {sent}.")
         return True
 
     if cmd == "/proof":
         if len(parts) != 2:
-            send_message(peer_id, "Формат: /proof <id_заявки>")
+            _reply_admin(peer_id, "Формат: /proof <id_заявки>")
             return True
         sub = next((s for s in data["submissions"] if str(s["id"]) == parts[1]), None)
         if sub:
@@ -418,11 +430,11 @@ def handle_admin_command(
                 ])
             send_message(peer_id, message, keyboard=kb, attachments=refs, forward=fwd)
         else:
-            send_message(peer_id, "Заявка не найдена.")
+            _reply_admin(peer_id, "Заявка не найдена.")
         return True
 
     if cmd == "/help":
-        send_message(
+        _reply_admin(
             peer_id,
             "Команды организатора (/admin — панель с кнопками):\n\n"
             "Задания и сувениры:\n"
@@ -480,12 +492,12 @@ def handle_admin_command(
             data["activities"].append(act)
             log_admin_action(data, from_id, "add_act", f"{name} ({cost})")
             save_data(data)
-            send_message(
+            _reply_admin(
                 peer_id,
                 f"Добавлена активность: «{name}» — {cost} коинов ({activity_limit_label(act)}).",
             )
         except ValueError:
-            send_message(
+            _reply_admin(
                 peer_id,
                 "Формат: /add_act <баллы> <название> [| <инструкция> [| <лимит: 0/много/1/N>]]",
             )
@@ -517,12 +529,12 @@ def handle_admin_command(
                 act["max_per_event"] = limit
             log_admin_action(data, from_id, "edit_act", f"#{idx + 1} {name} ({cost})")
             save_data(data)
-            send_message(
+            _reply_admin(
                 peer_id,
                 f"Активность #{idx + 1} обновлена: «{name}» — {cost} коинов ({activity_limit_label(act)}).",
             )
         except ValueError:
-            send_message(
+            _reply_admin(
                 peer_id,
                 "Формат: /edit_act <номер> <баллы> <название> [| <инструкция> [| <лимит>]]",
             )
@@ -538,9 +550,9 @@ def handle_admin_command(
             removed = data["activities"].pop(idx)
             log_admin_action(data, from_id, "del_act", removed["name"])
             save_data(data)
-            send_message(peer_id, f"Удалена активность: «{removed['name']}».")
+            _reply_admin(peer_id, f"Удалена активность: «{removed['name']}».")
         except ValueError:
-            send_message(peer_id, "Формат: /del_act <номер_из_списка>")
+            _reply_admin(peer_id, "Формат: /del_act <номер_из_списка>")
         return True
 
     if cmd == "/add_souvenir":
@@ -554,9 +566,9 @@ def handle_admin_command(
             data["souvenirs"].append({"title": title, "cost": cost})
             log_admin_action(data, from_id, "add_souvenir", f"{title} ({cost})")
             save_data(data)
-            send_message(peer_id, f"Добавлен сувенир: «{title}» — {cost} коинов.")
+            _reply_admin(peer_id, f"Добавлен сувенир: «{title}» — {cost} коинов.")
         except ValueError:
-            send_message(peer_id, "Формат: /add_souvenir 150 Футболка")
+            _reply_admin(peer_id, "Формат: /add_souvenir 150 Футболка")
         return True
 
     if cmd == "/edit_souvenir":
@@ -572,9 +584,9 @@ def handle_admin_command(
             data["souvenirs"][idx]["cost"] = cost
             log_admin_action(data, from_id, "edit_souvenir", f"#{idx + 1} {title} ({cost})")
             save_data(data)
-            send_message(peer_id, f"Сувенир #{idx + 1} обновлён: «{title}» — от {cost} коинов.")
+            _reply_admin(peer_id, f"Сувенир #{idx + 1} обновлён: «{title}» — от {cost} коинов.")
         except ValueError:
-            send_message(peer_id, "Формат: /edit_souvenir <номер> <баллы> <название>")
+            _reply_admin(peer_id, "Формат: /edit_souvenir <номер> <баллы> <название>")
         return True
 
     if cmd == "/del_souvenir":
@@ -587,14 +599,14 @@ def handle_admin_command(
             removed = data["souvenirs"].pop(idx)
             log_admin_action(data, from_id, "del_souvenir", removed["title"])
             save_data(data)
-            send_message(peer_id, f"Удалён сувенир: «{removed['title']}».")
+            _reply_admin(peer_id, f"Удалён сувенир: «{removed['title']}».")
         except ValueError:
-            send_message(peer_id, "Формат: /del_souvenir <номер_из_списка>")
+            _reply_admin(peer_id, "Формат: /del_souvenir <номер_из_списка>")
         return True
 
     # Встроенные активности
     if cmd == "/builtins":
-        send_message(peer_id, format_builtins_list(data))
+        _reply_admin(peer_id, format_builtins_list(data))
         return True
 
     if cmd == "/new_quiz":
@@ -615,17 +627,17 @@ def handle_admin_command(
                 raise ValueError()
             bid = int(parts[1])
         except ValueError:
-            send_message(peer_id, "Формат: /toggle_builtin <id>")
+            _reply_admin(peer_id, "Формат: /toggle_builtin <id>")
             return True
         item = find_builtin(data, bid)
         if not item:
-            send_message(peer_id, f"Встроенная активность #{bid} не найдена.")
+            _reply_admin(peer_id, f"Встроенная активность #{bid} не найдена.")
             return True
         item["enabled"] = not item.get("enabled", True)
         state_word = "включена" if item["enabled"] else "выключена"
         log_admin_action(data, from_id, "toggle_builtin", f"#{bid} -> {state_word}")
         save_data(data)
-        send_message(peer_id, f"Активность #{bid} «{item['title']}» {state_word}.")
+        _reply_admin(peer_id, f"Активность #{bid} «{item['title']}» {state_word}.")
         return True
 
     if cmd == "/del_builtin":
@@ -634,18 +646,18 @@ def handle_admin_command(
                 raise ValueError()
             bid = int(parts[1])
         except ValueError:
-            send_message(peer_id, "Формат: /del_builtin <id>")
+            _reply_admin(peer_id, "Формат: /del_builtin <id>")
             return True
         items = data.get("builtin_activities", [])
         idx = next((i for i, b in enumerate(items) if b["id"] == bid), None)
         if idx is None:
-            send_message(peer_id, f"Встроенная активность #{bid} не найдена.")
+            _reply_admin(peer_id, f"Встроенная активность #{bid} не найдена.")
             return True
         removed = items.pop(idx)
         log_admin_action(data, from_id, "del_builtin", f"#{bid} {removed['title']}")
         save_data(data)
         label = KIND_LABELS.get(removed["kind"], removed["kind"])
-        send_message(peer_id, f"Удалена встроенная активность #{bid} [{label}] «{removed['title']}».")
+        _reply_admin(peer_id, f"Удалена встроенная активность #{bid} [{label}] «{removed['title']}».")
         return True
 
     if cmd == "/builtin_results":
@@ -654,9 +666,9 @@ def handle_admin_command(
                 raise ValueError()
             bid = int(parts[1])
         except ValueError:
-            send_message(peer_id, "Формат: /builtin_results <id>")
+            _reply_admin(peer_id, "Формат: /builtin_results <id>")
             return True
-        send_message(peer_id, format_builtin_results(data, bid))
+        _reply_admin(peer_id, format_builtin_results(data, bid))
         return True
 
     # Аукцион
@@ -669,7 +681,7 @@ def handle_admin_command(
                 if start_price < 0 or min_step <= 0 or not title:
                     raise ValueError()
             except ValueError:
-                send_message(peer_id, "Формат: /auction_start custom <мин_ставка> <шаг> <название>")
+                _reply_admin(peer_id, "Формат: /auction_start custom <мин_ставка> <шаг> <название>")
                 return True
             if start_auction(data, peer_id, title, start_price, min_step=min_step):
                 log_admin_action(data, from_id, "auction_start", f"{title} ({start_price}, step={min_step})")
@@ -681,7 +693,7 @@ def handle_admin_command(
                 if idx < 0 or idx >= len(data["souvenirs"]) or min_step <= 0:
                     raise ValueError()
             except ValueError:
-                send_message(
+                _reply_admin(
                     peer_id,
                     "Формат: /auction_start <номер_сувенира> [шаг]\n"
                     "Или: /auction_start custom <мин_ставка> <шаг> <название>",
@@ -691,7 +703,7 @@ def handle_admin_command(
             if start_auction(data, peer_id, souvenir["title"], int(souvenir["cost"]), min_step=min_step, souvenir_index=idx):
                 log_admin_action(data, from_id, "auction_start", f"{souvenir['title']} ({souvenir['cost']}, step={min_step})")
             return True
-        send_message(
+        _reply_admin(
             peer_id,
             "Формат: /auction_start <номер_сувенира> [шаг]\n"
             "Или: /auction_start custom <мин_ставка> <шаг> <название>",
@@ -699,7 +711,7 @@ def handle_admin_command(
         return True
 
     if cmd == "/auction_status":
-        send_message(peer_id, format_auction_status(data))
+        _reply_admin(peer_id, format_auction_status(data))
         return True
 
     if cmd == "/auction_finish":
@@ -735,24 +747,25 @@ def handle_admin_command(
             )
             if ok:
                 log_admin_action(data, from_id, "coins", f"user={target_id} {delta:+d} ({reason})")
-                send_message(peer_id, f"Баланс участника {target_id}: {new_bal} коинов.")
+                _reply_admin(peer_id, f"Баланс участника {target_id}: {new_bal} коинов.")
                 send_message(
                     target_id,
                     f"Изменение баланса ({delta:+d} ДОБРО.Коинов). Причина: {reason}. Текущий баланс: {new_bal}.",
+                    keyboard=None,
                 )
             else:
-                send_message(
+                _reply_admin(
                     peer_id,
                     f"Недостаточно коинов у участника {target_id}: текущий баланс {new_bal}, нельзя списать {-delta}.",
                 )
         except ValueError:
-            send_message(peer_id, "Формат: /coins <+баллы|-баллы> <vk_id> [Причина] (ненулевое изменение, положительный VK ID)")
+            _reply_admin(peer_id, "Формат: /coins <+баллы|-баллы> <vk_id> [Причина] (ненулевое изменение, положительный VK ID)")
         return True
 
     if cmd == "/submissions":
         pending = [s for s in data["submissions"] if s["status"] == "на проверке"]
         if not pending:
-            send_message(peer_id, "Заявок на проверке нет.")
+            _reply_admin(peer_id, "Заявок на проверке нет.")
         else:
             lines = ["Заявки на проверке:"]
             for s in pending:
@@ -763,7 +776,7 @@ def handle_admin_command(
                     f"комментарий: {s['comment'] or '—'}"
                 )
             lines.append("\nПосмотреть: /proof <id> · Проверить: /review <id> принято|не_принято [комментарий]")
-            send_message(peer_id, "\n".join(lines))
+            _reply_admin(peer_id, "\n".join(lines))
         return True
 
     if cmd == "/review":
@@ -777,7 +790,7 @@ def handle_admin_command(
             review_comment = text.split(None, 3)[3].strip() if len(parts) >= 4 else ""
             _apply_review(data, peer_id, from_id, sub_id, verdict, review_comment)
         except ValueError:
-            send_message(peer_id, "Формат: /review <id_заявки> <принято|не_принято> [комментарий]")
+            _reply_admin(peer_id, "Формат: /review <id_заявки> <принято|не_принято> [комментарий]")
         return True
 
     if cmd == "/questions":
@@ -790,9 +803,9 @@ def handle_admin_command(
             header = "Открытые вопросы участников:"
         if not items:
             if show_all:
-                send_message(peer_id, "Вопросов от участников нет.")
+                _reply_admin(peer_id, "Вопросов от участников нет.")
             else:
-                send_message(peer_id, "Открытых вопросов нет. Посмотреть историю: /questions all")
+                _reply_admin(peer_id, "Открытых вопросов нет. Посмотреть историю: /questions all")
         else:
             lines = [header]
             for q in items:
@@ -805,7 +818,7 @@ def handle_admin_command(
                     line += f"\n   Ответ: {q['answer']}"
                 lines.append(line)
             lines.append("\nОтветить: /answer <id> <текст ответа>")
-            send_message(peer_id, "\n".join(lines))
+            _reply_admin(peer_id, "\n".join(lines))
         return True
 
     if cmd == "/answer":
@@ -817,7 +830,7 @@ def handle_admin_command(
             if not answer_text:
                 raise ValueError()
         except ValueError:
-            send_message(peer_id, "Формат: /answer <id_вопроса> <текст ответа>")
+            _reply_admin(peer_id, "Формат: /answer <id_вопроса> <текст ответа>")
             return True
         _apply_answer(data, peer_id, from_id, q_id, answer_text)
         return True
@@ -851,12 +864,12 @@ def handle_admin_command(
                 sub["status"] = "мероприятие завершено"
         log_admin_action(data, from_id, "reset_coins", f"event {cur_event} -> {data['event_number']}, backup={snap.name}")
         save_data(data)
-        send_message(
+        _reply_admin(
             peer_id,
             f"Балансы всех участников обнулены. Открыто мероприятие #{data['event_number']}.\n"
             f"Резервная копия сохранена: {snap.name}",
         )
         return True
 
-    send_message(peer_id, f"Неизвестная команда организатора «{cmd}». Список команд: /help")
+    _reply_admin(peer_id, f"Неизвестная команда организатора «{cmd}». Список команд: /help")
     return True

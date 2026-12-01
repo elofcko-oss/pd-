@@ -76,7 +76,7 @@ def handle_eco(data, user, msg):
         payload = None
     if (
         not isinstance(payload, dict)
-        or any(k in payload for k in ("bquiz", "bpoll", "builtin_start", "auction_bid", "auction_custom"))
+        or any(k in payload for k in ("bquiz", "bpoll", "builtin_start"))
         or ("eco" in payload and (payload["eco"] != draft["attempt"] or payload.get("step") != draft["step"]))
     ):
         prompt(peer, module, draft, "Эта кнопка относится к другому вопросу. Вот текущий вопрос.")

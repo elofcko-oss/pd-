@@ -6,12 +6,14 @@ from dotenv import load_dotenv
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(PROJECT_DIR / ".env", override=False)
 
-DATA_FILE = PROJECT_DIR / os.getenv("DOBRO_DATA_FILE", "data.json")
-LOG_FILE = PROJECT_DIR / os.getenv("DOBRO_LOG_FILE", "dobro_bot.log")
+DATA_FILE = PROJECT_DIR / ((os.getenv("DOBRO_DATA_FILE") or "").strip() or "data.json")
+LOG_FILE = PROJECT_DIR / ((os.getenv("DOBRO_LOG_FILE") or "").strip() or "dobro_bot.log")
 try:
     ADMIN_IDS = {int(value) for value in os.getenv("VK_ADMIN_IDS", "").split(",") if value.strip()}
+    if any(admin_id <= 0 for admin_id in ADMIN_IDS):
+        raise ValueError
 except ValueError:
-    raise SystemExit("VK_ADMIN_IDS должен содержать числовые ID через запятую.") from None
+    raise SystemExit("VK_ADMIN_IDS должен содержать положительные числовые ID через запятую.") from None
 
 
 def connection_settings() -> tuple[str, int]:

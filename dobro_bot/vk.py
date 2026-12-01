@@ -150,7 +150,7 @@ def _build_button_rows(rows: list[list[Any]], *, max_rows: int) -> list[list[dic
                 label = str(item[0])
                 color = item[1] if len(item) > 1 and item[1] else "secondary"
                 payload = item[2] if len(item) > 2 else None
-            label = label[:40]
+            label = " ".join(label.split())[:40] or "Кнопка"
             action: dict[str, Any] = {"type": "text", "label": label}
             if payload is not None:
                 action["payload"] = json.dumps(payload, ensure_ascii=False)

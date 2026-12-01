@@ -281,7 +281,7 @@ def handle_message(data: dict, msg: dict) -> None:
         allowed, should_warn = _check_burst(uid)
         if not allowed:
             if should_warn:
-                send_message(msg["peer_id"], "Слишком много сообщений подряд. Подождите несколько секунд.")
+                send_message(msg["peer_id"], "Слишком много сообщений подряд. Подождите несколько секунд.", keyboard=None)
             return
 
     messages: list[dict[str, Any]] = []
@@ -396,10 +396,12 @@ def route_message(data: dict, msg: dict) -> None:
         name = names[idx] if names is not None else data["activities"][idx]["name"]
         activity = next((a for a in data["activities"] if a["name"] == name), None)
         if activity is None:
+            set_user_state(data, from_id, None, draft={})
             send_message(peer_id, "Задание снято. Откройте «Фиксация результатов», чтобы обновить список.")
             return
         allowed, reason = can_submit_activity(data, from_id, activity)
         if not allowed:
+            set_user_state(data, from_id, None, draft={})
             send_message(peer_id, reason)
             return
         draft = {"activity": name, "cost": activity["cost"]}
