@@ -20,6 +20,7 @@ from .forum import (
     extract_proof_urls,
     proof_attachments,
 )
+from .home_eco import TITLE as HOME_TITLE, handle_home
 from .storage import (
     ensure_user,
     next_id,
@@ -140,6 +141,7 @@ def register_module(handler: ModuleHandler) -> None:
 
 
 register_module(handle_auction)
+register_module(handle_home)
 register_module(handle_eco)
 register_module(handle_builtin)
 
@@ -156,6 +158,8 @@ def _activities_text(data: dict[str, Any]) -> str:
     lines = ["Интерактивные модули Ростика:"]
     for module in MODULES:
         lines.append(f"• {module.title} — до {module.maximum} коинов (1 раз за мероприятие)")
+
+    lines.append(f"• {HOME_TITLE} — бытовые советы")
 
     builtins = enabled_builtins(data)
     if builtins:
@@ -184,6 +188,7 @@ def _activities_text(data: dict[str, Any]) -> str:
 
 def _activities_keyboard(data: dict[str, Any]) -> dict[str, Any]:
     buttons: list[Any] = [m.title for m in MODULES]
+    buttons.append(HOME_TITLE)
     for item in enabled_builtins(data):
         buttons.append((item["title"], "primary", {"builtin_start": item["id"]}))
     rows: list[list[Any]] = []
