@@ -233,7 +233,7 @@ class HighDefectsRegressionTests(unittest.TestCase):
         self.assertIsNone(self.data["users"]["1001"]["state"])
 
         eco_start = self.send(1001, "Мои экопривычки")[0]
-        self.assertIn("1/4.", eco_start["message"])
+        self.assertIn("1/10.", eco_start["message"])
         self.assertEqual(self.data["users"]["1001"]["state"], "eco_module")
 
         stale = self.send(1001, "Ставка 500", payload={"auction_bid": 500, "lot_id": 99})[0]
@@ -312,12 +312,13 @@ class HighDefectsRegressionTests(unittest.TestCase):
     def test_core_smoke_eco_rbac_and_reset(self) -> None:
         self.register_user(1001, "Анна")
         self.send(1001, "Мои экопривычки")
-        for answer in ("1", "3", "1", "3"):
-            self.send(1001, answer)
-        self.assertEqual(self.data["users"]["1001"]["balance"], 8)
+        with mock.patch.object(router, "BURST_LIMIT", 0):
+            for answer in ("1", "3", "1", "3", "1", "3", "2", "2", "3", "1"):
+                self.send(1001, answer)
+        self.assertEqual(self.data["users"]["1001"]["balance"], 20)
 
         self.send(1001, "/coins +9999 1001 попытка")
-        self.assertEqual(self.data["users"]["1001"]["balance"], 8)
+        self.assertEqual(self.data["users"]["1001"]["balance"], 20)
 
         self.send(9001, "/reset_coins confirm")
         self.assertEqual(self.data["event_number"], 2)
