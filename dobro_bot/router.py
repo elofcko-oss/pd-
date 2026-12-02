@@ -31,6 +31,7 @@ from .storage import (
     set_user_state,
     user_admin_ref,
 )
+from .weekly_habit import TITLE as WEEKLY_TITLE, handle_weekly
 from .vk import (
     MAIN_KEYBOARD,
     deliver,
@@ -142,6 +143,7 @@ def register_module(handler: ModuleHandler) -> None:
 
 register_module(handle_auction)
 register_module(handle_home)
+register_module(handle_weekly)
 register_module(handle_eco)
 register_module(handle_builtin)
 
@@ -160,6 +162,8 @@ def _activities_text(data: dict[str, Any]) -> str:
         lines.append(f"• {module.title} — до {module.maximum} коинов (1 раз за мероприятие)")
 
     lines.append(f"• {HOME_TITLE} — бытовые советы")
+
+    lines.append(f"• {WEEKLY_TITLE} — одно задание с отчётом за неделю")
 
     builtins = enabled_builtins(data)
     if builtins:
@@ -188,13 +192,14 @@ def _activities_text(data: dict[str, Any]) -> str:
 
 def _activities_keyboard(data: dict[str, Any]) -> dict[str, Any]:
     buttons: list[Any] = [m.title for m in MODULES]
-    buttons.append(HOME_TITLE)
+    buttons.extend([HOME_TITLE, WEEKLY_TITLE])
     for item in enabled_builtins(data):
         buttons.append((item["title"], "primary", {"builtin_start": item["id"]}))
     rows: list[list[Any]] = []
     # Максимум 8 строк под активности, чтобы оставить 2 строки под навигацию (лимит ВК — 10 строк).
-    for i in range(0, min(len(buttons), 16), 2):
-        rows.append(buttons[i : i + 2])
+    width = 3 if len(buttons) > 16 else 2
+    for i in range(0, min(len(buttons), 8 * width), width):
+        rows.append(buttons[i : i + width])
     rows.append(["Фиксация результатов", "Сувениры / Аукцион"])
     rows.append(["Меню"])
     return make_keyboard(rows)

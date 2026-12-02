@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from .content import MODULES
 from .home_eco import TITLE as HOME_TITLE
+from .weekly_habit import TITLE as WEEKLY_TITLE
 from .eco import pause_eco
 from .forum import extract_proof_notes, extract_proof_urls, proof_attachments
 from .storage import next_id, now_iso, save_data, set_user_state, user_admin_ref
@@ -80,7 +81,7 @@ def start_builtin_wizard(data: dict[str, Any], peer_id: int, from_id: int, kind:
 
 def _reserved_titles(data: dict[str, Any]) -> set[str]:
     names = {m.title.casefold() for m in MODULES}
-    names.add(HOME_TITLE.casefold())
+    names.update((HOME_TITLE.casefold(), WEEKLY_TITLE.casefold()))
     for row in MAIN_KEYBOARD["buttons"]:
         for btn in row:
             names.add(btn["action"]["label"].casefold())

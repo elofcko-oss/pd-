@@ -243,6 +243,8 @@ def result_history(data, user):
         coins_str = f"+{coins_val}" if coins_val >= 0 else str(coins_val)
         when = f" [{item['created_at']}]" if item.get("created_at") else ""
         lines.append(f"• {event}{item['activity']} ({points}{coins_str} коинов, {item.get('status', 'выполнено')}){when}")
+        if item.get("module") == "weekly_habit" and item.get("report"):
+            lines.append(f"  Отчёт за неделю с {item['week']}: {item['report']}")
     for sub in data["submissions"]:
         if sub["user_id"] == user["user_id"] and sub["status"] != "принято":
             note = f" — комментарий: {sub['review_comment']}" if sub.get("review_comment") else ""
