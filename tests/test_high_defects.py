@@ -49,7 +49,7 @@ os.environ.setdefault("VK_TOKEN", "test_token")
 os.environ.setdefault("VK_GROUP_ID", "222000111")
 os.environ.setdefault("VK_ADMIN_IDS", "9001,9002")
 
-from dobro_bot import admin, config, router, storage, vk
+from dobro_bot import admin, config, content, home_eco, router, storage, vk, weekly_habit
 
 
 class FakeVKMessages:
@@ -323,6 +323,59 @@ class HighDefectsRegressionTests(unittest.TestCase):
         self.send(9001, "/reset_coins confirm")
         self.assertEqual(self.data["event_number"], 2)
         self.assertEqual(self.data["users"]["1001"]["balance"], 0)
+
+    def test_eco_content_ten_items_and_vk_keyboards(self) -> None:
+        self.assertEqual(len(content.MODULES), 3)
+        for module in content.MODULES:
+            self.assertEqual(len(module.questions), 10, f"В модуле «{module.title}» должно быть 10 вопросов")
+            self.assertEqual(module.maximum, 20)
+            for q in module.questions:
+                self.assertTrue(q.text.strip())
+                self.assertTrue(q.feedback.strip())
+                self.assertEqual(len(q.choices), len(q.points))
+                self.assertGreaterEqual(len(q.choices), 2)
+
+        self.assertEqual(len(home_eco.TIPS), 10)
+        self.assertEqual(len(weekly_habit.TASKS), 10)
+
+        self.register_user(1001, "Анна")
+
+        home_open = self.send(1001, home_eco.TITLE)[0]
+        home_kb = json.loads(home_open["keyboard"])
+        self.assertLessEqual(len(home_kb["buttons"]), 10)
+        home_labels = [btn["action"]["label"] for row in home_kb["buttons"] for btn in row]
+        for label in home_labels:
+            self.assertLessEqual(len(label), 40)
+        for topic in home_eco.TIPS:
+            self.assertIn(topic, home_labels)
+        self.assertIn("Список активностей", home_labels)
+
+        with mock.patch.object(router, "BURST_LIMIT", 0):
+            for topic in home_eco.TIPS:
+                self.send(1001, topic)
+        self.assertTrue(
+            any(item.get("module") == "home_tips" for item in self.data["users"]["1001"]["completed"]),
+            "После прочтения всех 10 советов модуль «Экология дома» должен отмечаться выполненным",
+        )
+
+        self.send(1001, "Меню")
+        weekly_open = self.send(1001, weekly_habit.TITLE)[0]
+        weekly_kb = json.loads(weekly_open["keyboard"])
+        self.assertLessEqual(len(weekly_kb["buttons"]), 10)
+        weekly_labels = [btn["action"]["label"] for row in weekly_kb["buttons"] for btn in row]
+        for label in weekly_labels:
+            self.assertLessEqual(len(label), 40)
+        for task in weekly_habit.TASKS:
+            self.assertIn(task, weekly_labels)
+        self.assertIn("Список активностей", weekly_labels)
+
+        self.send(1001, "Своя бутылка")
+        self.send(1001, "Записать результат")
+        self.send(1001, "Носил многоразовую бутылку всю неделю.")
+        self.assertTrue(
+            any(item.get("module") == "weekly_habit" for item in self.data["users"]["1001"]["completed"]),
+            "Отчёт по «Экопривычке недели» должен сохраняться в истории",
+        )
 
 
 if __name__ == "__main__":
