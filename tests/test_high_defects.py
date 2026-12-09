@@ -377,6 +377,47 @@ class HighDefectsRegressionTests(unittest.TestCase):
             "Отчёт по «Экопривычке недели» должен сохраняться в истории",
         )
 
+    def test_last_messages_scoped_by_group_id_and_deduplicates(self) -> None:
+        self.register_user(1001, "Анна")
+        # Старый формат data.json от прежнего сообщества (без group_id в ключе).
+        self.data["users"]["1001"]["last_messages"] = {"1001": 102}
+
+        def deliver_for_group(group_id: int, cmid: int, text: str) -> list[dict]:
+            start = len(self.fake_vk.messages.sent)
+            router.handle_message(
+                self.data,
+                {
+                    "from_id": 1001,
+                    "peer_id": 1001,
+                    "text": text,
+                    "conversation_message_id": cmid,
+                    "attachments": [],
+                },
+                group_id=group_id,
+            )
+            return self.fake_vk.messages.sent[start:]
+
+        # Новое сообщество: номер 6 не должен пропускаться из-за 102 от прежней группы.
+        first = deliver_for_group(333000444, 6, "Мой баланс ДОБРО.Коинов")
+        self.assertEqual(len(first), 1)
+        self.assertIn("баланс", first[0]["message"].casefold())
+        self.assertEqual(self.data["users"]["1001"]["last_messages"].get("333000444:1001"), 6)
+
+        # Повторная доставка того же сообщения #6 в том же сообществе игнорируется.
+        duplicate = deliver_for_group(333000444, 6, "Мой баланс ДОБРО.Коинов")
+        self.assertEqual(duplicate, [])
+
+        # Следующее сообщение #7 в том же сообществе обрабатывается.
+        next_msg = deliver_for_group(333000444, 7, "Мой баланс ДОБРО.Коинов")
+        self.assertEqual(len(next_msg), 1)
+        self.assertEqual(self.data["users"]["1001"]["last_messages"].get("333000444:1001"), 7)
+
+        # Другое сообщество со счётчиком, начавшимся с 2, не конфликтует с 7 из первого.
+        other_group = deliver_for_group(555000666, 2, "Мой баланс ДОБРО.Коинов")
+        self.assertEqual(len(other_group), 1)
+        self.assertEqual(self.data["users"]["1001"]["last_messages"].get("555000666:1001"), 2)
+        self.assertEqual(self.data["users"]["1001"]["last_messages"].get("333000444:1001"), 7)
+
 
 if __name__ == "__main__":
     unittest.main()

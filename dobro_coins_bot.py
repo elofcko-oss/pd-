@@ -85,7 +85,8 @@ def run_bot() -> None:
                     break
                 if event.type == VkBotEventType.MESSAGE_NEW and event.object.message.get("from_id", 0) > 0:
                     try:
-                        handle_message(data, event.object.message)
+                        event_group_id = getattr(event, "group_id", None) or group_id
+                        handle_message(data, event.object.message, group_id=event_group_id)
                     except Exception:
                         logging.exception(
                             "Ошибка при обработке входящего сообщения от %s",
