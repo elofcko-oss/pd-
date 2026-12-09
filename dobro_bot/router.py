@@ -1,6 +1,7 @@
+import os
 import re
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from .admin import handle_admin_command
 from .auction import handle_auction, show_souvenirs_and_auction
@@ -277,13 +278,19 @@ def _handle_group_chat(data: dict[str, Any], msg: dict[str, Any]) -> bool:
     return False
 
 
-def handle_message(data: dict, msg: dict) -> None:
+def _message_cursor_key(peer_id: int, group_id: Optional[int] = None) -> str:
+    peer = str(peer_id)
+    gid = str(group_id).strip() if group_id else os.getenv("VK_GROUP_ID", "").strip()
+    return f"{gid}:{peer}" if gid else peer
+
+
+def handle_message(data: dict, msg: dict, group_id: Optional[int] = None) -> None:
     """Сохраняем результат и ID сообщения одной записью до отправки ответов."""
     uid = msg["from_id"]
-    peer = str(msg["peer_id"])
+    peer_key = _message_cursor_key(msg["peer_id"], group_id)
     mid = msg.get("conversation_message_id") or msg.get("id")
     user = data["users"].get(str(uid), {})
-    if mid and mid <= user.get("last_messages", {}).get(peer, 0):
+    if mid and mid <= user.get("last_messages", {}).get(peer_key, 0):
         return
 
     is_dm = msg["peer_id"] == uid
@@ -303,7 +310,7 @@ def handle_message(data: dict, msg: dict) -> None:
         else:
             route_message(data, msg)
         if handled and mid and str(uid) in data["users"]:
-            data["users"][str(uid)].setdefault("last_messages", {})[peer] = mid
+            data["users"][str(uid)].setdefault("last_messages", {})[peer_key] = mid
     finally:
         pending_messages.reset(token)
     if handled or messages:
